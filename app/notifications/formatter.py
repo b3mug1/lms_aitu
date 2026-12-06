@@ -596,7 +596,9 @@ def format_sync_status(state: SyncStateModel | None, tz: ZoneInfo) -> str:
 
 def format_sync_error(error: str | None) -> str:
     """Turn a known Moodle authentication failure into an actionable bot message."""
-    if error and "one-time Microsoft SSO setup" in error:
+    if error and (
+        "one-time Microsoft SSO setup" in error or "Automatically renewed Moodle session" in error
+    ):
         return (
             "Сессия Moodle истекла, автоматический вход через Microsoft не завершился. "
             "На компьютере бота повторите однократный вход командой "

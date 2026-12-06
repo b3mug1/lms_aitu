@@ -29,7 +29,7 @@ class AutoMoodleClient:
                 self._rest = MoodleRestClient(settings)
 
         if self._web is None and settings.moodle_auth_mode in ("auto", "web", "cookie"):
-            if settings.moodle_session_cookie or (
+            if settings.moodle_session_cookie or settings.moodle_sso_profile_dir or (
                 settings.moodle_username and settings.moodle_password
             ):
                 self._web = MoodleWebClient(settings)
@@ -38,8 +38,17 @@ class AutoMoodleClient:
     def mode_name(self) -> str:
         return self._active_mode
 
-    async def fetch_snapshot(self) -> LMSSnapshot:
+    @property
+    def session_cookie(self) -> str | None:
+        if isinstance(self._web, MoodleWebClient) and self._active_mode != "rest":
+            return self._web.session_cookie
+        return None
+
+    async def fetch_snapshot(self, *, reauthenticate: bool = True) -> LMSSnapshot:
         mode = self._settings.moodle_auth_mode
+        if mode != "rest" and not reauthenticate and isinstance(self._web, MoodleWebClient):
+            self._active_mode = self._web.mode_name
+            return await self._web.fetch_snapshot(reauthenticate=False)
 
         if mode == "rest":
             assert self._rest is not None
@@ -47,7 +56,8 @@ class AutoMoodleClient:
             return await self._rest.fetch_snapshot()
 
         if mode in ("web", "cookie"):
-            assert self._web is not None
+            if self._web is None:
+                raise LMSUnavailableError("No Moodle web session configured")
             self._active_mode = self._web.mode_name
             return await self._web.fetch_snapshot()
 

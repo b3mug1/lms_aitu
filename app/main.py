@@ -10,6 +10,7 @@ import sys
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers import BOT_COMMANDS, create_bot_router
 from app.bot.sender import TelegramNotifier
@@ -17,7 +18,6 @@ from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
 from app.core.keep_alive import keep_alive_all_student_sessions
 from app.core.logging import setup_logging
-from app.core.moodle_session import restore_saved_cookie
 from app.lms.client import AutoMoodleClient
 from app.notifications.service import SyncService
 
@@ -79,7 +79,6 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
     await init_db(engine)
 
     lms_client = AutoMoodleClient(settings)
-    await restore_saved_cookie(settings, session_factory, lms_client)
 
     bot = Bot(
         token=settings.telegram_bot_token.get_secret_value(),
@@ -91,8 +90,6 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
     notifier = TelegramNotifier(bot, settings.telegram_chat_id)
     sync_service = SyncService(settings, lms_client, session_factory, notifier)
 
-    api_task = None
-    uvicorn_server = None
     try:
         if once:
             report = await sync_service.sync_once(trigger="oneshot")
@@ -101,36 +98,6 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
 
             personal = await sync_personal_accounts(settings, session_factory, bot)
             return 0 if report.ok and personal["failed"] == 0 else 1
-
-        # Start Connect API server on port 8000 for browser extension / auto-sync
-        try:
-            from fastapi import FastAPI
-            from fastapi.middleware.cors import CORSMiddleware
-            import uvicorn
-            from app.api_connect import create_connect_router
-
-            api_app = FastAPI(title="AITU Moodle Connect API")
-            api_app.add_middleware(
-                CORSMiddleware,
-                allow_origins=["*"],
-                allow_credentials=True,
-                allow_methods=["*"],
-                allow_headers=["*"],
-            )
-            api_app.include_router(create_connect_router(settings, session_factory, bot))
-
-            uvicorn_config = uvicorn.Config(
-                app=api_app,
-                host="0.0.0.0",
-                port=8000,
-                log_level="warning",
-                access_log=False,
-            )
-            uvicorn_server = uvicorn.Server(uvicorn_config)
-            api_task = asyncio.create_task(uvicorn_server.serve(), name="connect-api")
-            logger.info("AITU Moodle Connect API started on port 8000")
-        except Exception as e:
-            logger.warning("Could not start Connect API server: %s", e)
 
         dp = Dispatcher()
         dp.include_router(create_bot_router(settings, session_factory, sync_service))
@@ -171,12 +138,6 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
             with contextlib.suppress(asyncio.CancelledError):
                 await poller_task
     finally:
-        if uvicorn_server is not None:
-            uvicorn_server.should_exit = True
-        if api_task is not None:
-            api_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await api_task
         await lms_client.close()
         await bot.session.close()
         await engine.dispose()

@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from app.core.config import Settings
-from app.lms.moodle_web import is_login_page
+from app.lms.moodle_web import extract_sesskey, is_login_page
 
 
 async def _login() -> None:
@@ -28,6 +28,7 @@ async def _login() -> None:
         context = await playwright.chromium.launch_persistent_context(
             str(profile_dir.resolve()),
             headless=False,
+            channel="chromium",
         )
         try:
             page = context.pages[0] if context.pages else await context.new_page()
@@ -51,23 +52,19 @@ async def _login() -> None:
                 try:
                     current_url = page.url
                     current_host = (urlparse(current_url).hostname or "").lower()
+                    html = await page.content() if current_host == moodle_host else ""
                     is_authenticated_page = (
                         current_host == moodle_host
-                        and not is_login_page(
-                            await page.content(), current_url, settings.moodle_base_url
-                        )
+                        and not is_login_page(html, current_url, settings.moodle_base_url)
+                        and bool(extract_sesskey(html))
                     )
                 except PlaywrightError:
                     await page.wait_for_timeout(1_000)
                     continue
                 has_moodle_session = False
                 if is_authenticated_page:
-                    for cookie in await context.cookies():
-                        cookie_domain = str(cookie.get("domain") or "").lstrip(".").lower()
-                        if cookie.get("name") == "MoodleSession" and (
-                            cookie_domain == moodle_host
-                            or moodle_host.endswith(f".{cookie_domain}")
-                        ):
+                    for cookie in await context.cookies(f"{settings.moodle_base_url}/my/"):
+                        if cookie["name"] == "MoodleSession" and cookie["value"]:
                             has_moodle_session = True
                             break
                 if is_authenticated_page and has_moodle_session:

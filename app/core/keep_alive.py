@@ -4,7 +4,7 @@ import asyncio
 import logging
 from bs4 import BeautifulSoup
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aiogram import Bot
@@ -14,9 +14,9 @@ from app.core.config import Settings
 from app.core.user_sessions import (
     UserSessionError,
     decrypt_cookie,
-    save_user_cookie,
+    encrypt_cookie,
 )
-from app.lms.moodle_web import clean_html_text, is_login_page
+from app.lms.moodle_web import clean_html_text, get_moodle_session_cookie, is_login_page
 from app.storage.models import MoodleUserAccountModel
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,6 @@ def reset_user_expired_notification(telegram_user_id: int) -> None:
 async def _touch_single_user(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
-    client: httpx.AsyncClient,
     account: MoodleUserAccountModel,
     bot: Bot | None,
     semaphore: asyncio.Semaphore,
@@ -50,10 +49,14 @@ async def _touch_single_user(
             return "error"
 
         my_url = f"{settings.moodle_base_url.rstrip('/')}/my/"
+        cookies = httpx.Cookies()
+        cookies.set("MoodleSession", cookie, domain=httpx.URL(my_url).host, path="/")
         try:
-            resp = await client.get(
-                my_url,
-                cookies={"MoodleSession": cookie},
+            async with httpx.AsyncClient(
+                cookies=cookies,
+                timeout=settings.request_timeout_seconds,
+                verify=settings.ssl_verify,
+                follow_redirects=True,
                 headers={
                     "User-Agent": (
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -62,7 +65,11 @@ async def _touch_single_user(
                     ),
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 },
-            )
+            ) as client:
+                resp = await client.get(my_url)
+                new_cookie = resp.cookies.get("MoodleSession") or get_moodle_session_cookie(
+                    client.cookies, settings.moodle_base_url
+                )
         except httpx.RequestError as exc:
             logger.debug(
                 "Network request failed during keep-alive for user %s: %s",
@@ -100,26 +107,14 @@ async def _touch_single_user(
                     )
             return "expired"
 
-        # Session is valid and touched on Moodle
+        if not 200 <= resp.status_code < 300:
+            return "error"
+
         _notified_expired_users.discard(account.telegram_user_id)
 
-        # If Moodle sent a rotated session cookie in Set-Cookie, persist it
-        new_cookie = resp.cookies.get("MoodleSession")
-        was_rotated = False
+        changes = {}
         if new_cookie and new_cookie != cookie:
-            await save_user_cookie(
-                settings=settings,
-                session_factory=session_factory,
-                telegram_user_id=account.telegram_user_id,
-                cookie=new_cookie,
-                sync_secret=account.sync_secret,
-                user_fullname=account.user_fullname,
-            )
-            logger.info(
-                "Moodle session auto-rotated by server for user %s, updated in DB",
-                account.telegram_user_id,
-            )
-            was_rotated = True
+            changes["encrypted_cookie"] = encrypt_cookie(settings, new_cookie)
 
         # Extract and save student full name if not yet recorded
         if not account.user_fullname:
@@ -128,13 +123,22 @@ async def _touch_single_user(
             if user_el:
                 fullname = clean_html_text(str(user_el), 100)
                 if fullname and fullname != "Пользователь Moodle":
-                    async with session_factory() as session:
-                        acc = await session.get(MoodleUserAccountModel, account.telegram_user_id)
-                        if acc:
-                            acc.user_fullname = fullname
-                            await session.commit()
+                    changes["user_fullname"] = fullname
 
-        return "rotated" if was_rotated else "active"
+        if changes:
+            async with session_factory() as session:
+                result = await session.execute(
+                    update(MoodleUserAccountModel)
+                    .where(
+                        MoodleUserAccountModel.telegram_user_id == account.telegram_user_id,
+                        MoodleUserAccountModel.encrypted_cookie == account.encrypted_cookie,
+                    )
+                    .values(**changes)
+                )
+                await session.commit()
+                if result.rowcount and "encrypted_cookie" in changes:
+                    return "rotated"
+        return "active"
 
 
 async def keep_alive_all_student_sessions(
@@ -157,23 +161,10 @@ async def keep_alive_all_student_sessions(
         return {"total": 0, "active": 0, "rotated": 0, "expired": 0, "errors": 0}
 
     semaphore = asyncio.Semaphore(5)
-    async with httpx.AsyncClient(
-        timeout=float(settings.request_timeout_seconds),
-        verify=settings.ssl_verify,
-        follow_redirects=True,
-    ) as client:
-        tasks = [
-            _touch_single_user(
-                settings=settings,
-                session_factory=session_factory,
-                client=client,
-                account=acc,
-                bot=bot,
-                semaphore=semaphore,
-            )
-            for acc in accounts
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+    results = await asyncio.gather(
+        *(_touch_single_user(settings, session_factory, acc, bot, semaphore) for acc in accounts),
+        return_exceptions=True,
+    )
 
     stats = {"total": len(accounts), "active": 0, "rotated": 0, "expired": 0, "errors": 0}
     for res in results:

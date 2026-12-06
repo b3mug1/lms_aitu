@@ -75,6 +75,20 @@ def is_login_page(html: str, final_url: str = "", base_url: str = "") -> bool:
     return False
 
 
+def get_moodle_session_cookie(cookies: httpx.Cookies, base_url: str) -> str | None:
+    hostname = urlparse(base_url).hostname or ""
+    for cookie in cookies.jar:
+        domain = cookie.domain.lstrip(".")
+        if (
+            cookie.name == "MoodleSession"
+            and cookie.path == "/"
+            and (hostname == domain or hostname.endswith(f".{domain}"))
+            and not cookie.is_expired()
+        ):
+            return cookie.value or None
+    return None
+
+
 _DUE_MARKERS = ("due", "срок сдачи", "closes", "close", "закрывается", "закрыт")
 
 
@@ -317,6 +331,63 @@ def parse_gradebook_html(
     return grades
 
 
+async def renew_moodle_session(settings: Settings) -> str:
+    """Reuse the owner's saved Microsoft sign-in to open the Moodle dashboard."""
+    profile_dir = Path(settings.moodle_sso_profile_dir or "data/moodle_sso_profile").expanduser()
+    if not (profile_dir / "Default").is_dir():
+        raise LMSAuthError("Saved Microsoft SSO profile is missing")
+
+    try:
+        from playwright.async_api import Error as PlaywrightError
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+        from playwright.async_api import async_playwright
+    except ImportError as exc:
+        raise LMSAuthError("Install the project's optional sso dependencies") from exc
+
+    base_url = settings.moodle_base_url
+    dashboard_url = f"{base_url}/my/"
+    moodle_host = urlparse(base_url).hostname
+    timeout = int(settings.request_timeout_seconds * 1_000)
+
+    async with async_playwright() as playwright:
+        context = await playwright.chromium.launch_persistent_context(
+            str(profile_dir.resolve()), headless=True, channel="chromium"
+        )
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            try:
+                await page.goto(dashboard_url, wait_until="domcontentloaded", timeout=timeout)
+            except PlaywrightTimeoutError:
+                pass
+
+            oidc_started = False
+            deadline = asyncio.get_running_loop().time() + 45
+            while asyncio.get_running_loop().time() < deadline:
+                try:
+                    current_url = page.url
+                    current_path = urlparse(current_url).path
+                    if urlparse(current_url).hostname == moodle_host:
+                        html = await page.content()
+                        if not is_login_page(html, current_url, base_url) and extract_sesskey(html):
+                            for cookie in await context.cookies(dashboard_url):
+                                if cookie["name"] == "MoodleSession" and cookie["value"]:
+                                    return cookie["value"]
+                        elif not oidc_started and "/login/" in current_path:
+                            oidc_started = True
+                            await page.goto(
+                                f"{base_url}/auth/oidc/?source=loginpage",
+                                wait_until="domcontentloaded",
+                                timeout=timeout,
+                            )
+                except PlaywrightError:
+                    # The page can navigate while Playwright reads its contents.
+                    pass
+                await asyncio.sleep(0.5)
+            raise LMSAuthError("Saved Microsoft SSO profile needs interactive sign-in")
+        finally:
+            await context.close()
+
+
 class MoodleWebClient:
     """Moodle Web Session HTML + internal AJAX client using httpx and BeautifulSoup."""
 
@@ -344,7 +415,18 @@ class MoodleWebClient:
         if cleaned.startswith("MoodleSession="):
             cleaned = cleaned.split("=", 1)[1].strip()
         hostname = urlparse(self._base_url).hostname or ""
-        self._client.cookies.set("MoodleSession", cleaned, domain=hostname, path="/")
+        for cookie in list(self._client.cookies.jar):
+            if cookie.name == "MoodleSession" and (
+                hostname == cookie.domain.lstrip(".")
+                or hostname.endswith(f".{cookie.domain.lstrip('.')}")
+            ):
+                self._client.cookies.jar.clear(cookie.domain, cookie.path, cookie.name)
+        if cleaned:
+            self._client.cookies.set("MoodleSession", cleaned, domain=hostname, path="/")
+
+    @property
+    def session_cookie(self) -> str | None:
+        return get_moodle_session_cookie(self._client.cookies, self._base_url)
 
     @property
     def mode_name(self) -> str:
@@ -395,135 +477,41 @@ class MoodleWebClient:
                 "Moodle web login remained on login/SSO page (invalid credentials, SSO/2FA, or CAPTCHA)"
             )
 
-    async def _ensure_authenticated_dashboard(self) -> tuple[str, str | None]:
+    async def _ensure_authenticated_dashboard(
+        self, *, reauthenticate: bool = True
+    ) -> tuple[str, str | None]:
         resp = await self._get("/my/")
-        if is_login_page(resp.text, str(resp.url), self._base_url):
-            if self._settings.moodle_sso_profile_dir:
-                try:
-                    await self._reauthenticate_with_sso_profile()
-                except Exception as exc:
-                    logger.warning(
-                        "Automatic Microsoft SSO refresh failed (%s)", type(exc).__name__
-                    )
-                    if not (
-                        self._settings.moodle_username and self._settings.moodle_password
-                    ):
-                        raise LMSAuthError(
-                            "Moodle session expired. Run the one-time Microsoft SSO setup "
-                            "with `python -m app.moodle_sso_login`, then restart the bot."
-                        ) from exc
-                else:
-                    resp = await self._get("/my/")
+        if not reauthenticate and self._requires_login(resp):
+            raise LMSAuthError("Moodle rejected the supplied session cookie")
+        if self._requires_login(resp) and self._settings.moodle_sso_profile_dir:
+            try:
+                self.update_session_cookie(await renew_moodle_session(self._settings))
+            except Exception as exc:
+                logger.warning("Automatic Microsoft SSO refresh failed (%s)", type(exc).__name__)
+                if not (self._settings.moodle_username and self._settings.moodle_password):
+                    raise LMSAuthError(
+                        "Moodle session expired. Run the one-time Microsoft SSO setup "
+                        "with `python -m app.moodle_sso_login`."
+                    ) from exc
+            else:
+                resp = await self._get("/my/")
+                if self._requires_login(resp) and not (
+                    self._settings.moodle_username and self._settings.moodle_password
+                ):
+                    raise LMSAuthError("Automatically renewed Moodle session was rejected")
 
-        if is_login_page(resp.text, str(resp.url), self._base_url):
+        if self._requires_login(resp):
             await self._login_via_form()
             resp = await self._get("/my/")
-            if is_login_page(resp.text, str(resp.url), self._base_url):
+            if self._requires_login(resp):
                 raise LMSAuthError("Unable to access /my/ after Moodle login")
 
-        sesskey = extract_sesskey(resp.text)
-        return resp.text, sesskey
+        return resp.text, extract_sesskey(resp.text)
 
-    async def _reauthenticate_with_sso_profile(self) -> None:
-        """Use a persistent browser profile to renew Moodle's Microsoft SSO session."""
-        try:
-            from playwright.async_api import Error as PlaywrightError
-            from playwright.async_api import TimeoutError as PlaywrightTimeoutError
-            from playwright.async_api import async_playwright
-        except ImportError as exc:
-            raise LMSAuthError(
-                "Playwright is not installed; install the project's optional sso dependencies"
-            ) from exc
-
-        profile_dir = Path(self._settings.moodle_sso_profile_dir or "").expanduser()
-        profile_dir.mkdir(parents=True, exist_ok=True)
-
-        async with async_playwright() as playwright:
-            context = await playwright.chromium.launch_persistent_context(
-                str(profile_dir.resolve()),
-                headless=True,
-            )
-            try:
-                page = context.pages[0] if context.pages else await context.new_page()
-                try:
-                    await page.goto(
-                        f"{self._base_url}/my/",
-                        wait_until="domcontentloaded",
-                        timeout=int(self._settings.request_timeout_seconds * 1000),
-                    )
-                except PlaywrightTimeoutError:
-                    # SSO redirects may finish after the initial navigation timeout.
-                    pass
-
-                try:
-                    page_html = await page.content()
-                except PlaywrightError:
-                    page_html = ""
-                if is_login_page(page_html, page.url, self._base_url):
-                    current_host = urlparse(page.url).hostname
-                    moodle_host = urlparse(self._base_url).hostname
-                    if current_host and current_host.lower() == (moodle_host or "").lower():
-                        oidc_link = page.locator('a[href*="/auth/oidc"]')
-                        oidc_button = page.get_by_role(
-                            "button", name=re.compile("OpenID Connect", re.IGNORECASE)
-                        )
-                        oidc_label = page.get_by_role(
-                            "link", name=re.compile("OpenID Connect", re.IGNORECASE)
-                        )
-                        if await oidc_link.count():
-                            await oidc_link.first.click(timeout=5_000)
-                        elif await oidc_button.count():
-                            await oidc_button.first.click(timeout=5_000)
-                        elif await oidc_label.count():
-                            await oidc_label.first.click(timeout=5_000)
-                        else:
-                            await page.goto(
-                                f"{self._base_url}/auth/oidc/",
-                                wait_until="domcontentloaded",
-                                timeout=int(self._settings.request_timeout_seconds * 1000),
-                            )
-
-                deadline = asyncio.get_running_loop().time() + 45
-                authenticated = False
-                while asyncio.get_running_loop().time() < deadline:
-                    try:
-                        current_url = page.url
-                        current_host = urlparse(current_url).hostname
-                        moodle_host = urlparse(self._base_url).hostname
-                        if (
-                            current_host
-                            and current_host.lower() == (moodle_host or "").lower()
-                            and not is_login_page(
-                                await page.content(), current_url, self._base_url
-                            )
-                        ):
-                            authenticated = True
-                            break
-                    except PlaywrightError:
-                        # The page may be in the middle of an OIDC redirect.
-                        pass
-                    await page.wait_for_timeout(500)
-
-                if not authenticated:
-                    raise LMSAuthError(
-                        "Saved Microsoft SSO profile needs interactive sign-in"
-                    )
-
-                moodle_host = urlparse(self._base_url).hostname or ""
-                for cookie in await context.cookies():
-                    cookie_domain = str(cookie.get("domain") or "").lstrip(".").lower()
-                    if cookie_domain != moodle_host.lower() and not moodle_host.lower().endswith(
-                        f".{cookie_domain}"
-                    ):
-                        continue
-                    self._client.cookies.set(
-                        str(cookie["name"]),
-                        str(cookie["value"]),
-                        domain=str(cookie.get("domain") or moodle_host),
-                        path=str(cookie.get("path") or "/"),
-                    )
-            finally:
-                await context.close()
+    def _requires_login(self, response: httpx.Response) -> bool:
+        return response.status_code in (401, 403) or is_login_page(
+            response.text, str(response.url), self._base_url
+        )
 
     async def _call_ajax(self, sesskey: str, methodname: str, args: dict[str, Any]) -> Any | None:
         url = f"/lib/ajax/service.php?sesskey={sesskey}&info={methodname}"
@@ -540,9 +528,9 @@ class MoodleWebClient:
             return data[0].get("data")
         return None
 
-    async def fetch_snapshot(self) -> LMSSnapshot:
+    async def fetch_snapshot(self, *, reauthenticate: bool = True) -> LMSSnapshot:
         now = datetime.now(timezone.utc)
-        my_html, sesskey = await self._ensure_authenticated_dashboard()
+        my_html, sesskey = await self._ensure_authenticated_dashboard(reauthenticate=reauthenticate)
 
         soup = BeautifulSoup(my_html, "html.parser")
         user_el = soup.select_one(".usermenu .usertext, .userbutton .usertext, .usertext")

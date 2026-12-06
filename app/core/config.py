@@ -120,7 +120,7 @@ class Settings(BaseSettings):
             raise ValueError("MOODLE_COOKIE_ENCRYPTION_KEY must be a valid Fernet key") from exc
         return value
 
-    @field_validator("moodle_username", mode="before")
+    @field_validator("moodle_username", "moodle_sso_profile_dir", mode="before")
     @classmethod
     def empty_str_to_none(cls, value: Any) -> Any:
         if isinstance(value, str):
@@ -145,12 +145,13 @@ class Settings(BaseSettings):
         if (
             self.moodle_auth_mode == "cookie"
             and not has_cookie
+            and not self.moodle_sso_profile_dir
             and self.moodle_cookie_encryption_key is None
         ):
             raise ValueError(
-                "MOODLE_AUTH_MODE=cookie requires MOODLE_SESSION_COOKIE"
+                "MOODLE_AUTH_MODE=cookie requires MOODLE_SESSION_COOKIE or MOODLE_SSO_PROFILE_DIR"
             )
-        if not (has_token or has_login or has_cookie):
+        if not (has_token or has_login or has_cookie or self.moodle_sso_profile_dir):
             if self.moodle_cookie_encryption_key is None:
                 raise ValueError(
                     "Provide Moodle credentials or MOODLE_COOKIE_ENCRYPTION_KEY "

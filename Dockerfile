@@ -12,17 +12,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install python dependencies
-COPY pyproject.toml .
+COPY pyproject.toml README.md .
+COPY app/ ./app/
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir .
+    pip install --no-cache-dir ".[sso]" && \
+    python -m playwright install --with-deps chromium
 
 # Copy application source
-COPY app/ ./app/
 COPY scripts/ ./scripts/
 
 # Create data directory for persistent files
 RUN mkdir -p /app/data
-
-EXPOSE 8000
 
 CMD ["python", "-m", "app.main"]

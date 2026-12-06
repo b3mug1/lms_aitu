@@ -13,13 +13,17 @@ from app.notifications.personal import sync_personal_accounts
 @pytest.mark.asyncio
 async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_session_factory):
     settings = sample_settings.model_copy(
-        update={"moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode())}
+        update={
+            "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+            "moodle_sso_profile_dir": "owner-profile",
+        }
     )
     await save_user_cookie(settings, db_session_factory, 101, "cookie_a")
     await save_user_cookie(settings, db_session_factory, 202, "cookie_b")
     scores = {"cookie_a": "70", "cookie_b": "80"}
 
     async def fetch_snapshot(client):
+        assert client._settings.moodle_sso_profile_dir is None
         cookie = client._settings.moodle_session_cookie.get_secret_value()
         course_id = 1 if cookie == "cookie_a" else 2
         return LMSSnapshot(

@@ -115,7 +115,10 @@ async def test_personal_accounts_isolation_and_workflow(
     # 1. Setup settings with a stable Fernet key
     test_key = Fernet.generate_key().decode()
     settings = sample_settings.model_copy(
-        update={"moodle_cookie_encryption_key": SecretStr(test_key)}
+        update={
+            "moodle_cookie_encryption_key": SecretStr(test_key),
+            "moodle_sso_profile_dir": "owner-profile",
+        }
     )
 
     tg_session = RecordingTelegramSession()
@@ -141,6 +144,11 @@ async def test_personal_accounts_isolation_and_workflow(
     await dp.feed_update(bot, _make_private_msg_update(1, user_a_id, "/start"))
     assert len(tg_session.sent_texts) == 1
     assert "/connect MoodleSession=" in tg_session.sent_texts[0][1]
+
+    tg_session.sent_texts.clear()
+    await dp.feed_update(bot, _make_private_msg_update(3, user_a_id, "/connect"))
+    assert "/connect MoodleSession=" in tg_session.sent_texts[0][1]
+    assert tg_session.sent_markups[-1].inline_keyboard[0][0].url == settings.moodle_base_url
 
     # 3. Reject /connect in group chats
     tg_session.sent_texts.clear()

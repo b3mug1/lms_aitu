@@ -82,6 +82,7 @@ async def sync_personal_accounts(
                     "moodle_username": None,
                     "moodle_password": None,
                     "moodle_session_cookie": SecretStr(cookie),
+                    "moodle_sso_profile_dir": None,
                 }
             )
             client = AutoMoodleClient(user_settings)

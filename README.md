@@ -26,7 +26,7 @@
    - `TELEGRAM_BOT_TOKEN` (получить у `@BotFather`)
    - `TELEGRAM_CHAT_ID` (узнать у `@userinfobot` или написать `/start` вашему боту)
    - `MOODLE_BASE_URL=https://lms.astanait.edu.kz` (уже прописано)
-   - Либо `MOODLE_AUTH_MODE=cookie` + `MOODLE_SESSION_COOKIE` (из браузера: `F12` → `Application` → `Cookies` → `https://lms.astanait.edu.kz` → `MoodleSession`), либо `MOODLE_AUTH_MODE=web` + `MOODLE_USERNAME` + `MOODLE_PASSWORD`.
+   - For Microsoft sign-in, set `MOODLE_AUTH_MODE=cookie` and follow the SSO setup below. For a local Moodle login, set `MOODLE_AUTH_MODE=web`, `MOODLE_USERNAME`, and `MOODLE_PASSWORD`.
 3. Запустите сервис:
    ```powershell
    .\.venv\Scripts\python.exe -m app.main
@@ -50,9 +50,11 @@
    ```powershell
    .\.venv\Scripts\python.exe -m app.moodle_sso_login
    ```
-4. В открывшемся браузере войдите в Moodle через **OpenID Connect / Microsoft**, затем нажмите Enter в окне PowerShell и перезапустите бота.
+4. Sign in through **OpenID Connect / Microsoft** in the browser. If Microsoft asks whether to stay signed in, choose **Yes**. The browser closes automatically after setup.
 
-После этого при истечении Moodle-cookie бот попробует обновить сессию через сохранённый Microsoft профиль. Если Microsoft потребует интерактивный вход или MFA, запустите команду входа ещё раз. Профиль находится в `data/` и исключён из Git.
+When Moodle expires the owner's session, the bot signs in through the saved Microsoft profile and stores the renewed cookie in its database. Repeat interactive setup if Microsoft asks for sign-in or MFA again. The profile is sensitive and its default path under `data/` is excluded from Git.
+
+For a headless server, run `scripts/install_auto_refresher.ps1` on the Windows PC that holds the profile. Set the same PostgreSQL `DATABASE_URL` on both machines and leave `MOODLE_SSO_PROFILE_DIR` empty on the server. The bot reads the refreshed session from the database on its next poll.
 
 ## Команды Telegram-бота
 
@@ -80,7 +82,7 @@
 
 1. **Создайте инстанс в AWS**:
    - Рекомендуется **AWS Lightsail** (Ubuntu 24.04/22.04 LTS, план от $3.50/мес) или **EC2** (t4g.small / t3.micro).
-   - В Networking / Firewall откройте порт `22` (SSH), а также `8000` (или `80`/`443` при использовании Caddy reverse-proxy).
+   - Allow SSH on port `22` to administer the server. The bot uses outbound connections.
 
 2. **Клонируйте проект и настройте `.env`**:
    ```bash
@@ -106,7 +108,7 @@
    docker compose ps
    ```
 
-Бот работает непрерывно 24/7 в режиме Long Polling, сам выполняет опрос Moodle каждые 5 минут и продлевает студенческие сессии без необходимости во внешних Cron-сервисах.
+The bot uses long polling and keeps active personal sessions alive on each scheduled Moodle check.
 
 ## Локальный запуск на Windows (SQLite)
 
@@ -121,7 +123,7 @@
 The bot supports multiple users in private chats. Each user connects their own Moodle session with
 `/connect MoodleSession=<value>`. The bot verifies it, stores the cookie encrypted, and scopes course,
 grade, and deadline requests to that Telegram user. `/disconnect` deletes the stored account.
-Expired Moodle sessions must be renewed with `/connect` because Moodle controls their lifetime.
+The bot keeps personal sessions active and saves cookie rotations sent by Moodle. If Moodle ends a personal session, its user can reconnect with `/connect`.
 
 Set `MOODLE_COOKIE_ENCRYPTION_KEY` to a stable Fernet key before accepting user accounts. Generate
 one with:

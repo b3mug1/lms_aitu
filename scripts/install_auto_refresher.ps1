@@ -17,7 +17,7 @@ $TaskName = "Moodle Session Auto Refresher"
 
 # Run directly via pythonw with WorkingDirectory set (avoids cmd.exe console popups completely)
 $Action = New-ScheduledTaskAction -Execute $VenvPythonw -Argument "-m app.moodle_sso_refresher --now" -WorkingDirectory $ProjectDir
-$Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 30)
+$Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force

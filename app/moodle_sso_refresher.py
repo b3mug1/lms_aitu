@@ -8,20 +8,20 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
 
 import httpx
 from bs4 import BeautifulSoup
-from sqlalchemy import text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import Settings
 from app.core.user_sessions import save_user_cookie
 from app.core.database import create_engine_and_session_factory
-from app.lms.base import LMSAuthError
-from app.lms.moodle_web import clean_html_text, is_login_page
-from app.storage.models import SyncStateModel
+from app.lms.moodle_web import (
+    clean_html_text,
+    get_moodle_session_cookie,
+    is_login_page,
+    renew_moodle_session,
+)
 from app.storage.repository import LMSRepository
 
 logger = logging.getLogger("moodle_sso_refresher")
@@ -112,98 +112,36 @@ class MoodleSSORefresher:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or Settings()  # type: ignore[call-arg]
         self.base_url = self.settings.moodle_base_url.rstrip("/")
-        profile_path = Path(self.settings.moodle_sso_profile_dir or "data/moodle_sso_profile")
-        if not profile_path.is_absolute():
-            profile_path = PROJECT_ROOT / profile_path
-        self.profile_dir = profile_path.resolve()
 
-    async def check_session(self, cookie_value: str | None = None) -> tuple[bool, str | None]:
-        """Test whether a MoodleSession cookie is valid and return (is_valid, user_fullname)."""
+    async def check_session(self, cookie_value: str | None = None) -> tuple[str | None, str | None]:
+        """Return the active cookie, including any server rotation, and the user's name."""
         cookie = cookie_value
         if not cookie and self.settings.moodle_session_cookie:
             cookie = self.settings.moodle_session_cookie.get_secret_value()
 
         if not cookie:
-            return False, None
+            return None, None
 
+        cookies = httpx.Cookies()
+        cookies.set("MoodleSession", cookie, domain=httpx.URL(self.base_url).host, path="/")
         try:
             async with httpx.AsyncClient(
                 base_url=self.base_url,
-                cookies={"MoodleSession": cookie},
+                cookies=cookies,
                 follow_redirects=True,
                 timeout=float(self.settings.request_timeout_seconds),
                 verify=self.settings.ssl_verify,
             ) as client:
                 resp = await client.get("/my/")
-                if is_login_page(resp.text, str(resp.url), self.base_url):
-                    return False, None
+                if not resp.is_success or is_login_page(resp.text, str(resp.url), self.base_url):
+                    return None, None
                 soup = BeautifulSoup(resp.text, "html.parser")
                 user_el = soup.select_one(".usermenu .usertext, .userbutton .usertext, .usertext")
                 fullname = clean_html_text(str(user_el), 100) if user_el else "Пользователь Moodle"
-                return True, fullname
+                return get_moodle_session_cookie(client.cookies, self.base_url) or cookie, fullname
         except Exception as exc:
             logger.debug("Moodle session check failed: %s", exc)
-            return False, None
-
-    async def obtain_fresh_cookie(self, headless: bool = True) -> str:
-        """Run headless Playwright with the saved Microsoft SSO profile and return new MoodleSession."""
-        if not self.profile_dir.exists():
-            raise RuntimeError(
-                f"Microsoft SSO profile not found at {self.profile_dir}. "
-                "Run `python -m app.moodle_sso_login` once to sign in interactively."
-            )
-
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError as exc:
-            raise RuntimeError(
-                "Playwright is not installed. Install with: pip install playwright && playwright install chromium"
-            ) from exc
-
-        moodle_host = (urlparse(self.base_url).hostname or "").lower()
-
-        async with async_playwright() as playwright:
-            context = await playwright.chromium.launch_persistent_context(
-                str(self.profile_dir),
-                headless=headless,
-            )
-            try:
-                page = context.pages[0] if context.pages else await context.new_page()
-                # Direct OIDC login trigger
-                await page.goto(
-                    f"{self.base_url}/auth/oidc/?source=loginpage",
-                    timeout=int(self.settings.request_timeout_seconds * 1000),
-                )
-
-                deadline = asyncio.get_running_loop().time() + 35
-                authenticated_cookie: str | None = None
-
-                while asyncio.get_running_loop().time() < deadline:
-                    current_url = page.url
-                    current_host = (urlparse(current_url).hostname or "").lower()
-                    if current_host == moodle_host and not is_login_page(
-                        await page.content(), current_url, self.base_url
-                    ):
-                        cookies = await context.cookies()
-                        for c in cookies:
-                            c_domain = str(c.get("domain") or "").lstrip(".").lower()
-                            if c.get("name") == "MoodleSession" and (
-                                c_domain == moodle_host or moodle_host.endswith(f".{c_domain}")
-                            ):
-                                authenticated_cookie = str(c["value"])
-                                break
-                        if authenticated_cookie:
-                            break
-                    await page.wait_for_timeout(500)
-
-                if not authenticated_cookie:
-                    raise LMSAuthError(
-                        "Microsoft SSO session expired or requires interactive approval. "
-                        "Run `python -m app.moodle_sso_login` to refresh."
-                    )
-                return authenticated_cookie
-            finally:
-                await context.close()
+            return None, None
 
     async def sync_cookie(self, new_cookie: str, fullname: str | None = None) -> list[str]:
         """Save the updated MoodleSession cookie into Neon/PostgreSQL and local databases."""
@@ -226,6 +164,7 @@ class MoodleSSORefresher:
             target_db_urls.append(neon_url)
 
         for db_url in target_db_urls:
+            engine = None
             try:
                 engine, session_factory = create_engine_and_session_factory(db_url)
                 async with session_factory() as session:
@@ -240,11 +179,13 @@ class MoodleSSORefresher:
                     state.last_sync_at = now
                     await session.commit()
 
-                await engine.dispose()
                 label = "Neon PostgreSQL" if "neon.tech" in db_url else "Local Database"
                 updated_targets.append(label)
             except Exception as exc:
-                logger.warning("Failed to update database %s: %s", db_url[:30], exc)
+                logger.warning("Failed to update session in database (%s)", type(exc).__name__)
+            finally:
+                if engine is not None:
+                    await engine.dispose()
 
         # Update local .env
         if update_local_env_file("MOODLE_SESSION_COOKIE", new_cookie):
@@ -255,25 +196,35 @@ class MoodleSSORefresher:
     async def refresh_once(self, force: bool = False) -> tuple[bool, str]:
         """Check session, touch Moodle to keep alive, or automatically re-login via Microsoft SSO."""
         if not force:
-            is_valid, fullname = await self.check_session()
-            if is_valid:
+            configured_cookie = self.settings.moodle_session_cookie
+            cookie = configured_cookie.get_secret_value() if configured_cookie else None
+            active_cookie, fullname = await self.check_session(cookie)
+            if active_cookie and active_cookie == cookie:
                 logger.info("Moodle session is active for %s. Touch succeeded (keep-alive).", fullname)
                 return True, f"Сессия Moodle активна ({fullname}). Таймаут продлён."
+            if active_cookie:
+                targets = await self.sync_cookie(active_cookie, fullname)
+                return bool(targets), (
+                    "Moodle обновил сессию, cookie сохранена." if targets
+                    else "Moodle обновил сессию, но cookie не удалось сохранить."
+                )
 
         logger.info("Moodle session expired or force requested. Starting Microsoft SSO auto-login...")
         try:
-            fresh_cookie = await self.obtain_fresh_cookie(headless=True)
+            fresh_cookie = await renew_moodle_session(self.settings)
         except Exception as exc:
             err_msg = f"Не удалось автоматически войти через Microsoft SSO: {exc}"
             logger.error(err_msg)
             return False, err_msg
 
-        is_valid, fullname = await self.check_session(fresh_cookie)
-        if not is_valid:
+        active_cookie, fullname = await self.check_session(fresh_cookie)
+        if not active_cookie:
             return False, "Полученная cookie не прошла валидацию на Moodle."
 
-        targets = await self.sync_cookie(fresh_cookie, fullname)
-        targets_str = ", ".join(targets) if targets else "база данных"
+        targets = await self.sync_cookie(active_cookie, fullname)
+        if not targets:
+            return False, "Сессия обновилась, но её не удалось сохранить."
+        targets_str = ", ".join(targets)
         msg = f"Сессия Moodle успешно обновлена для {fullname}! Синхронизировано: {targets_str}."
         logger.info(msg)
         return True, msg

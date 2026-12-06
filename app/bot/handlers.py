@@ -22,7 +22,6 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.connect_tokens import create_connect_token
 from app.core.keep_alive import reset_user_expired_notification
 from app.core.user_sessions import (
     UserSessionError,
@@ -186,6 +185,7 @@ def create_bot_router(
                 "moodle_username": None,
                 "moodle_password": None,
                 "moodle_session_cookie": SecretStr(cookie),
+                "moodle_sso_profile_dir": None,
             }
         )
         client = AutoMoodleClient(user_settings)
@@ -233,7 +233,7 @@ def create_bot_router(
             return True, await _fetch_user_snapshot(message.from_user.id, cookie, refresh=refresh)
         except LMSAuthError:
             await message.answer(
-                "Сессия Moodle истекла. Обновите её командой /connect (в 1 клик через расширение или вручную через /connect MoodleSession=...)."
+                "Сессия Moodle истекла. Отправьте /connect в личном чате с ботом, чтобы получить инструкцию."
             )
         except UserSessionError:
             await message.answer(
@@ -315,8 +315,8 @@ def create_bot_router(
             await message.answer(
                 "<b>Ваш Moodle в Telegram</b>\n"
                 "Смотрите предметы, оценки и сроки сдачи в одном месте.\n\n"
-                "Нажмите «Подключить Moodle», чтобы начать (понадобится расширение AITU Moodle Connect).\n"
-                "Либо подключите вручную: <code>/connect MoodleSession=значение</code>.",
+                "Нажмите «Подключить Moodle», чтобы получить инструкцию.\n"
+                "Команда для подключения: <code>/connect MoodleSession=значение</code>.",
                 reply_markup=CONNECT_MENU,
             )
             return
@@ -330,7 +330,7 @@ def create_bot_router(
             "Стипендия — нужный балл на финале.\n\n"
             "«Проверить Moodle» обновит данные. «Состояние» покажет результат последней проверки.\n"
             "Ручной расчёт: <code>/scholarship 75 80</code>. "
-            "Обновить сессию: /connect или /setcookie."
+            "Для ручного обновления сессии владельца используйте /setcookie."
         )
         await message.answer(text, reply_markup=MAIN_MENU)
 
@@ -344,45 +344,45 @@ def create_bot_router(
 
         cookie_value = (command.args or "").strip() if command else ""
         if not cookie_value:
+            if message.chat.id == settings.telegram_chat_id and settings.moodle_sso_profile_dir:
+                await message.answer(
+                    "<b>Подключение Moodle</b>\n\n"
+                    "Бот автоматически обновляет сессию владельца через сохранённый профиль Microsoft. "
+                    "Чтобы проверить подключение сейчас, отправьте /check.\n\n"
+                    "Если Microsoft запросит вход, запустите "
+                    "<code>python -m app.moodle_sso_login</code> на компьютере с профилем."
+                )
+                return
             if message.from_user is None:
                 await message.answer("Не удалось определить Telegram-пользователя.")
                 return
             if settings.moodle_cookie_encryption_key is None:
                 await message.answer("Подключение Moodle временно недоступно. Попробуйте позже.")
                 return
-            signing_key = (
-                settings.moodle_cookie_encryption_key.get_secret_value()
-                if settings.moodle_cookie_encryption_key
-                else None
-            )
-            token, _ = create_connect_token(message.from_user.id, signing_key)
-            connect_url = f"{settings.moodle_base_url}/#tg_token={token}"
             markup = InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
                             text="Открыть Moodle",
-                            url=connect_url,
+                            url=settings.moodle_base_url,
                         )
                     ]
                 ]
             )
             text = (
                 "<b>Подключение Moodle</b>\n\n"
-                "1. Войдите в Moodle в браузере с расширением AITU Moodle Connect.\n"
-                "2. Нажмите «Открыть Moodle» ниже. Расширение подключит аккаунт к боту.\n\n"
-                "<i>Ссылка действует 30 минут.</i>\n\n"
-                "Без расширения: <code>/connect MoodleSession=значение</code> "
-                "в личном чате с ботом."
+                "1. Откройте Moodle и войдите в свой аккаунт.\n"
+                "2. В инструментах разработчика браузера (Application → Cookies) найдите MoodleSession.\n"
+                "3. Отправьте боту в этом чате <code>/connect MoodleSession=значение</code>."
             )
             await message.answer(text, reply_markup=markup)
             return
 
         if cookie_value.startswith("MoodleSession="):
             cookie_value = cookie_value.partition("=")[2].strip()
-        if len(cookie_value) > 512 or re.search(r"[;\s]", cookie_value):
+        if not cookie_value or len(cookie_value) > 512 or re.search(r"[;\s]", cookie_value):
             await message.answer(
-                "Отправьте /connect без параметров, чтобы получить ссылку для автоматического подключения в 1 клик, "
+                "Отправьте /connect без параметров, чтобы получить инструкцию, "
                 "либо передайте <code>/connect MoodleSession=значение</code>."
             )
             return

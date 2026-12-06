@@ -44,8 +44,6 @@ async def init_db(engine: AsyncEngine) -> None:
                 for column in inspect(sync_conn).get_columns("moodle_user_accounts")
             }
         )
-        if "sync_secret" not in columns:
-            await conn.execute(text("ALTER TABLE moodle_user_accounts ADD COLUMN sync_secret VARCHAR(64)"))
         if "user_fullname" not in columns:
             await conn.execute(text("ALTER TABLE moodle_user_accounts ADD COLUMN user_fullname VARCHAR(255)"))
         personal_columns = await conn.run_sync(
