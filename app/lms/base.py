@@ -81,6 +81,8 @@ class LMSSnapshot(BaseModel):
     fetched_at: datetime
     mode: str
     user_fullname: str = ""
+    user_group: str = ""
+    user_barcode: str = ""
     courses: list[CourseDTO] = Field(default_factory=list)
     assignments: list[AssignmentDTO] = Field(default_factory=list)
     unavailable_assignment_ids: set[str] = Field(default_factory=set)

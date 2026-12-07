@@ -26,8 +26,10 @@ from app.core.moodle_devices import create_pairing_code
 from app.core.user_sessions import (
     UserSessionError,
     delete_user_account,
+    get_user_account,
     load_user_cookie,
     save_user_cookie,
+    update_user_profile,
     user_account_exists,
 )
 from app.lms.base import (
@@ -42,6 +44,8 @@ from app.notifications.formatter import (
     format_course_details,
     format_grades_list,
     format_deadlines_list,
+    format_student_profile_card,
+    format_student_profile_lines,
     format_sync_error,
     format_sync_status,
     split_telegram_message,
@@ -60,6 +64,7 @@ BOT_COMMANDS = [
     BotCommand(command="start", description="Открыть главное меню"),
     BotCommand(command="connect", description="Подключить или обновить Moodle"),
     BotCommand(command="connect_device", description="Подключить расширение Moodle"),
+    BotCommand(command="profile", description="Профиль студента"),
     BotCommand(command="check", description="Обновить данные Moodle"),
     BotCommand(command="courses", description="Предметы и задания"),
     BotCommand(command="grades", description="Последние оценки"),
@@ -74,6 +79,7 @@ MENU_DEADLINES = "Сроки сдачи"
 MENU_COURSES = "Предметы"
 MENU_GRADES = "Последние оценки"
 MENU_SCHOLARSHIP = "Стипендия"
+MENU_PROFILE = "Профиль"
 MENU_CHECK = "Проверить Moodle"
 MENU_STATUS = "Состояние"
 MENU_HELP = "Помощь"
@@ -86,8 +92,9 @@ MAIN_MENU = ReplyKeyboardMarkup(
         [KeyboardButton(text=MENU_DEADLINES), KeyboardButton(text=MENU_COURSES)],
         [KeyboardButton(text=MENU_GRADES), KeyboardButton(text=MENU_SCHOLARSHIP)],
         [KeyboardButton(text=MENU_CHECK), KeyboardButton(text=MENU_STATUS)],
-        [KeyboardButton(text=MENU_CONNECT), KeyboardButton(text=MENU_CONNECT_DEVICE)],
-        [KeyboardButton(text=MENU_DISCONNECT), KeyboardButton(text=MENU_HELP)],
+        [KeyboardButton(text=MENU_PROFILE), KeyboardButton(text=MENU_CONNECT)],
+        [KeyboardButton(text=MENU_CONNECT_DEVICE), KeyboardButton(text=MENU_DISCONNECT)],
+        [KeyboardButton(text=MENU_HELP)],
     ],
     resize_keyboard=True,
     input_field_placeholder="Выберите действие",
@@ -349,6 +356,7 @@ def create_bot_router(
                 "<code>/grades recent</code> показывает их списком.\n"
                 "• <b>Стипендия</b> — расчёт по оценкам курсов или вручную по Midterm и Endterm, "
                 "например <code>/scholarship 75 80</code>.\n"
+                "• <b>Профиль</b> — имя, фамилия, группа и баркод студента.\n"
                 "• <b>Проверить Moodle</b> — запустить проверку сейчас.\n"
                 "• <b>Состояние</b> — проверить подключение и время последней синхронизации.\n\n"
                 "<b>Команды</b>\n"
@@ -356,7 +364,7 @@ def create_bot_router(
                 "<code>/connect</code> — подключить Moodle вручную. Для этого отправьте "
                 "<code>/connect MoodleSession=ваша_cookie</code>.\n"
                 "<code>/connect_device</code> — получить код для подключения расширения.\n"
-                "<code>/check</code>, <code>/courses</code>, <code>/grades</code>, "
+                "<code>/profile</code>, <code>/check</code>, <code>/courses</code>, <code>/grades</code>, "
                 "<code>/deadlines</code>, <code>/status</code> — те же действия, что и кнопки меню.\n"
                 "<code>/disconnect</code> — удалить сессию Moodle и отключить устройство.\n\n"
                 + connection_help
@@ -376,6 +384,7 @@ def create_bot_router(
             "<code>/grades recent</code> показывает их списком.\n"
             "• <b>Стипендия</b> — расчёт по оценкам курсов или вручную по Midterm и Endterm, "
             "например <code>/scholarship 75 80</code>.\n"
+            "• <b>Профиль</b> — имя, фамилия, группа и баркод студента.\n"
             "• <b>Проверить Moodle</b> — запустить проверку сейчас.\n"
             "• <b>Состояние</b> — проверить подключение и время последней синхронизации.\n\n"
             "<b>Команды</b>\n"
@@ -383,7 +392,7 @@ def create_bot_router(
             "<code>/connect</code> — подключить Moodle вручную. Для проверки отправьте "
             "<code>/connect MoodleSession=ваша_cookie</code> в личном чате.\n"
             "<code>/connect_device</code> — получить код для подключения расширения.\n"
-            "<code>/check</code>, <code>/courses</code>, <code>/grades</code>, "
+            "<code>/profile</code>, <code>/check</code>, <code>/courses</code>, <code>/grades</code>, "
             "<code>/deadlines</code>, <code>/status</code> — действия из меню.\n"
             "<code>/disconnect</code> — удалить сессию Moodle и отключить устройство.\n\n"
             "Если сессия истекла, подключите Moodle заново через /connect или расширение."
@@ -481,7 +490,13 @@ def create_bot_router(
             return
         try:
             await save_user_cookie(
-                settings, session_factory, message.from_user.id, cookie_value
+                settings,
+                session_factory,
+                message.from_user.id,
+                cookie_value,
+                user_fullname=snapshot.user_fullname or None,
+                user_group=snapshot.user_group or None,
+                user_barcode=snapshot.user_barcode or None,
             )
         except UserSessionError:
             await message.answer("Не удалось безопасно сохранить сессию Moodle.")
@@ -493,8 +508,14 @@ def create_bot_router(
         )
 
         lines = ["<b>Подключение к Moodle выполнено</b>"]
-        if snapshot.user_fullname:
-            lines.append(f"<b>Профиль:</b> {escape(snapshot.user_fullname)}")
+        lines.extend(
+            format_student_profile_lines(
+                snapshot.user_fullname,
+                snapshot.user_group,
+                snapshot.user_barcode,
+                include_placeholders=True,
+            )
+        )
         lines.append(f"<b>Курсы ({len(snapshot.courses)}):</b>")
         if snapshot.courses:
             lines.extend(
@@ -550,16 +571,34 @@ def create_bot_router(
         if personal:
             if snapshot is None:
                 return
+            if message.from_user is not None:
+                await update_user_profile(
+                    session_factory,
+                    message.from_user.id,
+                    user_fullname=snapshot.user_fullname or None,
+                    user_group=snapshot.user_group or None,
+                    user_barcode=snapshot.user_barcode or None,
+                )
             upcoming = sum(
                 1 for item in snapshot.assignments
                 if item.due_at and item.due_at > datetime.now(timezone.utc)
                 and not (item.submitted and settings.skip_submitted_deadlines)
             )
+            profile_lines = format_student_profile_lines(
+                snapshot.user_fullname,
+                snapshot.user_group,
+                snapshot.user_barcode,
+                include_placeholders=True,
+            )
             await message.answer(
-                f"<b>Moodle обновлён</b>\n"
-                f"Профиль: {escape(snapshot.user_fullname) or 'не определён'}\n"
-                f"Курсов: {len(snapshot.courses)} · оценок: {len(snapshot.grades)}\n"
-                f"Предстоящих дедлайнов: {upcoming}",
+                "\n".join(
+                    [
+                        "<b>Moodle обновлён</b>",
+                        *profile_lines,
+                        f"Курсов: {len(snapshot.courses)} · оценок: {len(snapshot.grades)}",
+                        f"Предстоящих дедлайнов: {upcoming}",
+                    ]
+                ),
                 reply_markup=MAIN_MENU,
             )
             return
@@ -911,18 +950,97 @@ def create_bot_router(
             return
         await message.answer("Сессия Moodle обновлена. Проверка прошла успешно.")
 
+    @router.message(Command("profile"))
+    @router.message(F.text == MENU_PROFILE)
+    async def cmd_profile(message: Message) -> None:
+        is_owner = (
+            message.chat.id == settings.telegram_chat_id
+            or (message.from_user and message.from_user.id == settings.telegram_chat_id)
+        )
+        if message.chat.type == "private" and not is_owner:
+            if settings.moodle_cookie_encryption_key is None:
+                if not await _is_authorized_message(message):
+                    return
+            if message.from_user is None:
+                await message.answer("Не удалось определить Telegram-пользователя.")
+                return
+            account = await get_user_account(session_factory, message.from_user.id)
+            if account is None:
+                await message.answer(
+                    "Moodle не подключён. Нажмите «Подключить Moodle».",
+                    reply_markup=CONNECT_MENU,
+                )
+                return
+            fullname = account.user_fullname
+            group = account.user_group
+            barcode = account.user_barcode
+            if not (fullname and group and barcode):
+                _, snapshot = await _personal_snapshot(message, refresh=True)
+                if snapshot is None:
+                    return
+                fullname = snapshot.user_fullname or fullname
+                group = snapshot.user_group or group
+                barcode = snapshot.user_barcode or barcode
+                await update_user_profile(
+                    session_factory,
+                    message.from_user.id,
+                    user_fullname=fullname,
+                    user_group=group,
+                    user_barcode=barcode,
+                )
+            await message.answer(
+                format_student_profile_card(fullname, group, barcode),
+                reply_markup=MAIN_MENU,
+            )
+            return
+
+        if not await _is_authorized_message(message):
+            return
+        async with session_factory() as session:
+            repo = LMSRepository(session)
+            state = await repo.get_or_create_sync_state()
+        if not (state.user_fullname and state.user_group and state.user_barcode):
+            report = await sync_service.sync_once(trigger="profile")
+            if not report.ok and not state.user_fullname:
+                await message.answer(
+                    f"Не удалось получить профиль из Moodle.\n{format_sync_error(report.error)}"
+                )
+                return
+            async with session_factory() as session:
+                repo = LMSRepository(session)
+                state = await repo.get_or_create_sync_state()
+        await message.answer(
+            format_student_profile_card(
+                state.user_fullname, state.user_group, state.user_barcode
+            ),
+            reply_markup=MAIN_MENU,
+        )
+
     @router.message(Command("status"))
     @router.message(F.text == MENU_STATUS)
     async def cmd_status(message: Message) -> None:
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
-            connected = bool(
-                message.from_user
-                and await user_account_exists(session_factory, message.from_user.id)
+            account = (
+                await get_user_account(session_factory, message.from_user.id)
+                if message.from_user is not None
+                else None
             )
-            if connected:
+            if account is not None:
+                profile_lines = format_student_profile_lines(
+                    account.user_fullname,
+                    account.user_group,
+                    account.user_barcode,
+                    include_placeholders=True,
+                )
                 await message.answer(
-                    "Moodle подключён. Выберите нужный раздел в меню. "
-                    "Если сессия истекла, отправьте /connect.",
+                    "\n".join(
+                        [
+                            "<b>Состояние подключения</b>",
+                            "Moodle подключён. Выберите нужный раздел в меню.",
+                            *profile_lines,
+                            "Если сессия истекла, отправьте /connect.",
+                        ]
+                    ),
                     reply_markup=MAIN_MENU,
                 )
             else:

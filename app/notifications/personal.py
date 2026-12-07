@@ -105,6 +105,14 @@ async def sync_personal_accounts(
             }
 
             async with session_factory() as session:
+                account = await session.get(MoodleUserAccountModel, user_id)
+                if account is not None:
+                    if snapshot.user_fullname:
+                        account.user_fullname = snapshot.user_fullname
+                    if snapshot.user_group:
+                        account.user_group = snapshot.user_group
+                    if snapshot.user_barcode:
+                        account.user_barcode = snapshot.user_barcode
                 state = await session.get(
                     PersonalSyncStateModel, user_id, with_for_update=True
                 )

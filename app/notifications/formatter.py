@@ -161,12 +161,53 @@ def _format_link(url: str | None, label: str = "Открыть в Moodle") -> st
     return f'<a href="{_esc(url)}">{_esc(label)}</a>'
 
 
+def format_student_profile_lines(
+    fullname: str | None,
+    group: str | None,
+    barcode: str | None,
+    *,
+    include_placeholders: bool = False,
+) -> list[str]:
+    """Render student fullname, group, and barcode lines for Telegram HTML."""
+    lines: list[str] = []
+    if fullname or include_placeholders:
+        lines.append(
+            f"<b>Имя и фамилия:</b> {_esc(fullname) if fullname else 'не определены'}"
+        )
+    if group or include_placeholders:
+        lines.append(f"<b>Группа:</b> {_esc(group) if group else 'не определена'}")
+    if barcode:
+        lines.append(f"<b>Баркод:</b> <code>{_esc(barcode)}</code>")
+    elif include_placeholders:
+        lines.append("<b>Баркод:</b> не определён")
+    return lines
+
+
+def format_student_profile_card(
+    fullname: str | None,
+    group: str | None,
+    barcode: str | None,
+) -> str:
+    """Format standalone student profile message."""
+    return "\n".join(
+        [
+            "<b>Профиль студента</b>",
+            *format_student_profile_lines(
+                fullname, group, barcode, include_placeholders=True
+            ),
+        ]
+    )
+
+
 def format_welcome_message(
     snapshot: LMSSnapshot, tz: ZoneInfo, upcoming_deadlines: int
 ) -> str:
     user_part = f" ({_esc(snapshot.user_fullname)})" if snapshot.user_fullname else ""
     lines = [
         f"<b>Moodle подключён</b>{user_part}",
+        *format_student_profile_lines(
+            snapshot.user_fullname, snapshot.user_group, snapshot.user_barcode
+        ),
         f"Предметы: <b>{len(snapshot.courses)}</b> · оценки: <b>{len(snapshot.grades)}</b>",
         f"Ближайшие сроки: <b>{upcoming_deadlines}</b>",
         "",
@@ -626,8 +667,11 @@ def format_sync_status(state: SyncStateModel | None, tz: ZoneInfo) -> str:
         f"<b>Последняя проверка:</b> {format_local_dt(state.last_sync_at, tz)}",
         f"<b>Последний успех:</b> {format_local_dt(state.last_success_at, tz)}",
     ]
-    if state.user_fullname:
-        lines.append(f"<b>Профиль:</b> {_esc(state.user_fullname)}")
+    lines.extend(
+        format_student_profile_lines(
+            state.user_fullname, state.user_group, state.user_barcode
+        )
+    )
     if state.last_error:
         lines.append(f"<b>Что случилось:</b> {format_sync_error(state.last_error)}")
     return "\n".join(lines)

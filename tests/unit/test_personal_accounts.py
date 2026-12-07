@@ -162,6 +162,8 @@ async def test_personal_accounts_isolation_and_workflow(
         fetched_at=now,
         mode="cookie",
         user_fullname="Alice Student",
+        user_group="SE-2401",
+        user_barcode="240001",
         courses=[CourseDTO(id=101, name="Data Structures", url="https://lms.example.edu/course/101")],
         assignments=[
             AssignmentDTO(
@@ -233,6 +235,7 @@ async def test_personal_accounts_isolation_and_workflow(
         await dp.feed_update(bot, _make_private_msg_update(10, user_a_id, "/connect MoodleSession=cookie_user_a"))
         assert 10 in tg_session.deleted_message_ids  # cookie message deleted from chat
         assert any("Alice Student" in txt for _, txt in tg_session.sent_texts)
+        assert any("SE-2401" in txt and "240001" in txt for _, txt in tg_session.sent_texts)
         assert any("Data Structures" in txt for _, txt in tg_session.sent_texts)
 
         # 5. User B connects their account
@@ -288,6 +291,22 @@ async def test_personal_accounts_isolation_and_workflow(
 
         await dp.feed_update(bot, _make_private_msg_update(43, user_a_id, "/check"))
         assert fetch_calls == 3  # Explicit refresh always fetches live Moodle data.
+
+        # Profile & Status show student name, group, and barcode without redundant Moodle requests
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_msg_update(44, user_a_id, "/profile"))
+        profile_msg = "\n".join(txt for _, txt in tg_session.sent_texts)
+        assert "Alice Student" in profile_msg
+        assert "SE-2401" in profile_msg
+        assert "240001" in profile_msg
+        assert fetch_calls == 3
+
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_msg_update(45, user_a_id, "/status"))
+        status_msg = "\n".join(txt for _, txt in tg_session.sent_texts)
+        assert "Alice Student" in status_msg
+        assert "SE-2401" in status_msg
+        assert "240001" in status_msg
 
         # 8. Verify encrypted storage at rest: raw cookies are NOT stored in plain text
         cookie_a = await load_user_cookie(settings, db_session_factory, user_a_id)

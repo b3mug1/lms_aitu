@@ -46,6 +46,10 @@ async def init_db(engine: AsyncEngine) -> None:
         )
         if "user_fullname" not in columns:
             await conn.execute(text("ALTER TABLE moodle_user_accounts ADD COLUMN user_fullname VARCHAR(255)"))
+        if "user_group" not in columns:
+            await conn.execute(text("ALTER TABLE moodle_user_accounts ADD COLUMN user_group VARCHAR(64)"))
+        if "user_barcode" not in columns:
+            await conn.execute(text("ALTER TABLE moodle_user_accounts ADD COLUMN user_barcode VARCHAR(64)"))
         if "expired_notified" not in columns:
             await conn.execute(
                 text("ALTER TABLE moodle_user_accounts ADD COLUMN expired_notified BOOLEAN NOT NULL DEFAULT FALSE")
@@ -65,6 +69,9 @@ async def init_db(engine: AsyncEngine) -> None:
                 column["name"] for column in inspect(sync_conn).get_columns("sync_state")
             }
         )
+        for column in ("user_group", "user_barcode"):
+            if column not in sync_columns:
+                await conn.execute(text(f"ALTER TABLE sync_state ADD COLUMN {column} VARCHAR(64)"))
         for table_name, columns in (
             ("sync_state", sync_columns), ("personal_sync_states", personal_columns)
         ):

@@ -37,8 +37,14 @@ logger = logging.getLogger(__name__)
 
 _SESSKEY_RE = re.compile(r'"sesskey"\s*:\s*"([A-Za-z0-9_-]+)"')
 _SESSKEY_HREF_RE = re.compile(r"sesskey=([A-Za-z0-9_-]+)")
+_USER_ID_RE = re.compile(r'"userId"\s*:\s*(\d+)')
 _COURSE_ID_RE = re.compile(r"/course/view\.php\?[^\"'>]*\bid=(\d+)")
+_USER_VIEW_PATH_RE = re.compile(r"(/user/view\.php\?[^\"'>]*\bid=\d+[^\"'>]*\bcourse=\d+[^\"'>]*)")
+_ACADEMIC_GROUP_RE = re.compile(r"^[A-Za-zА-Яа-яЁё]{2,10}-\d{3,4}[A-Za-zА-Яа-яЁё]?$")
+_BARCODE_EMAIL_RE = re.compile(r"\b(\d{4,12})@[A-Za-z0-9.-]+\b")
+_AITU_BARCODE_RE = re.compile(r"\b(\d{4,12})@astanait\.edu\.kz\b", re.IGNORECASE)
 _SUPPORTED_ACTIVITY_MODS = ("assign", "quiz", "workshop", "lesson")
+_GENERIC_HEADINGS = {"dashboard", "личный кабинет", "басты бет", "пользователь moodle"}
 
 
 def extract_sesskey(html: str) -> str | None:
@@ -52,6 +58,97 @@ def extract_sesskey(html: str) -> str | None:
         return str(input_el["value"])
     href_match = _SESSKEY_HREF_RE.search(html)
     return href_match.group(1) if href_match else None
+
+
+def extract_user_id(html: str) -> int | None:
+    """Extract positive Moodle userId from page JS M.cfg."""
+    match = _USER_ID_RE.search(html)
+    if not match:
+        return None
+    uid = int(match.group(1))
+    return uid if uid > 0 else None
+
+
+def parse_user_profile_html(html: str) -> tuple[str, list[str], str]:
+    """Extract (fullname, groups, barcode) from Moodle user/profile.php or user/view.php HTML."""
+    soup = BeautifulSoup(html, "html.parser")
+
+    fullname = ""
+    for selector in (
+        ".usermenu .usertext",
+        ".userbutton .usertext",
+        ".usertext",
+        ".page-header-headings h1",
+    ):
+        el = soup.select_one(selector)
+        if el is None:
+            continue
+        candidate = clean_html_text(str(el), 120)
+        if candidate and candidate.lower() not in _GENERIC_HEADINGS:
+            fullname = candidate
+            break
+
+    groups: list[str] = []
+    barcode = ""
+    for dt in soup.select(".profile_tree dt"):
+        dd = dt.find_next_sibling("dd")
+        if dd is None:
+            continue
+        label = clean_html_text(str(dt), 100).lower()
+
+        if any(k in label for k in ("group", "групп", "топ")) and not any(
+            k in label for k in ("course", "курс")
+        ):
+            raw_tokens = [clean_html_text(str(a), 64) for a in dd.find_all("a")]
+            if not raw_tokens:
+                raw_tokens = re.split(r"[,|]+", clean_html_text(str(dd), 300))
+            for token in raw_tokens:
+                cleaned = token.strip()
+                if cleaned and cleaned != "," and cleaned not in groups:
+                    groups.append(cleaned)
+            continue
+
+        if any(k in label for k in ("id number", "индивидуальный номер", "barcode", "баркод")):
+            raw_id = clean_html_text(str(dd), 64)
+            if raw_id:
+                barcode = raw_id
+            continue
+
+        if not barcode and any(k in label for k in ("email", "e-mail", "почт")):
+            dd_text = clean_html_text(str(dd), 200)
+            match = _BARCODE_EMAIL_RE.search(dd_text)
+            if match:
+                barcode = match.group(1)
+
+    if not barcode:
+        profile_tree = soup.select_one(".profile_tree")
+        if profile_tree is not None:
+            match = _AITU_BARCODE_RE.search(clean_html_text(str(profile_tree), 2000))
+            if match:
+                barcode = match.group(1)
+
+    return fullname, groups, barcode
+
+
+def pick_student_group(group_lists: list[list[str]]) -> str:
+    """Select the student's academic group (e.g. SE-2401) from course group lists."""
+    counts: dict[str, int] = {}
+    ordered: list[str] = []
+    for per_course in group_lists:
+        seen_in_course: set[str] = set()
+        for item in per_course:
+            if item not in seen_in_course:
+                seen_in_course.add(item)
+                counts[item] = counts.get(item, 0) + 1
+            if item not in ordered:
+                ordered.append(item)
+
+    if not ordered:
+        return ""
+    academic = [g for g in ordered if _ACADEMIC_GROUP_RE.match(g)]
+    if academic:
+        return max(academic, key=lambda g: counts[g])
+    return max(ordered, key=lambda g: counts[g])
 
 
 def is_login_page(html: str, final_url: str = "", base_url: str = "") -> bool:
@@ -704,18 +801,23 @@ class MoodleWebClient:
         courses = sorted(course_map.values(), key=lambda c: c.name.lower())
         course_files: dict[int, list[CourseFileDTO]] = {}
         unavailable_assignment_ids: set[str] = set()
-        grades = await self._scrape_courses_and_grades(
-            courses=courses,
-            assignments_by_id=assignments_by_id,
-            now=now,
-            course_files=course_files,
-            unavailable_assignment_ids=unavailable_assignment_ids,
+        (profile_fullname, user_group, user_barcode), grades = await asyncio.gather(
+            self._scrape_user_profile(my_html, courses),
+            self._scrape_courses_and_grades(
+                courses=courses,
+                assignments_by_id=assignments_by_id,
+                now=now,
+                course_files=course_files,
+                unavailable_assignment_ids=unavailable_assignment_ids,
+            ),
         )
 
         return LMSSnapshot(
             fetched_at=now,
             mode=self.mode_name,
-            user_fullname=user_fullname,
+            user_fullname=user_fullname or profile_fullname,
+            user_group=user_group,
+            user_barcode=user_barcode,
             courses=courses,
             assignments=list(assignments_by_id.values()),
             unavailable_assignment_ids=unavailable_assignment_ids,
@@ -725,6 +827,65 @@ class MoodleWebClient:
             ],
             course_files=course_files,
         )
+
+    async def _scrape_user_profile(
+        self, my_html: str, courses: list[CourseDTO]
+    ) -> tuple[str, str, str]:
+        """Fetch student fullname, group, and barcode from Moodle profile pages."""
+        fullname = ""
+        barcode = ""
+        group_lists: list[list[str]] = []
+
+        async def _fetch_profile_page(path: str) -> tuple[str, list[str], str, str]:
+            try:
+                resp = await self._get(path)
+            except LMSConnectionError:
+                return "", [], "", ""
+            if resp.status_code != 200 or is_login_page(
+                resp.text, str(resp.url), self._base_url
+            ):
+                return "", [], "", ""
+            name, groups, code = parse_user_profile_html(resp.text)
+            return name, groups, code, resp.text
+
+        user_id = extract_user_id(my_html)
+        candidate_paths = (
+            [f"/user/view.php?id={user_id}&course={course.id}" for course in courses[:3]]
+            if user_id and courses
+            else []
+        )
+
+        if not candidate_paths:
+            name, groups, code, prof_html = await _fetch_profile_page("/user/profile.php")
+            if name:
+                fullname = name
+            if code:
+                barcode = code
+            if groups:
+                group_lists.append(groups)
+            if prof_html:
+                seen_paths: set[str] = set()
+                for raw_path in _USER_VIEW_PATH_RE.findall(prof_html):
+                    cleaned_path = raw_path.replace("&amp;", "&")
+                    if cleaned_path not in seen_paths:
+                        seen_paths.add(cleaned_path)
+                        candidate_paths.append(cleaned_path)
+                    if len(candidate_paths) >= 3:
+                        break
+
+        for path in candidate_paths:
+            name, groups, code, _ = await _fetch_profile_page(path)
+            if name and not fullname:
+                fullname = name
+            if code and not barcode:
+                barcode = code
+            if groups:
+                group_lists.append(groups)
+            academic_matches = [g for g in groups if _ACADEMIC_GROUP_RE.match(g)]
+            if barcode and len(academic_matches) == 1:
+                break
+
+        return fullname, pick_student_group(group_lists), barcode
 
     async def _populate_ajax_calendar_events(
         self,

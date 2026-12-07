@@ -328,6 +328,8 @@ class SyncService:
             state.initialized = True
             state.active_mode = snapshot.mode
             state.user_fullname = snapshot.user_fullname or state.user_fullname
+            state.user_group = snapshot.user_group or state.user_group
+            state.user_barcode = snapshot.user_barcode or state.user_barcode
             state.last_sync_at = now
             state.last_success_at = now
             state.consecutive_errors = 0

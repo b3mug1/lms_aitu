@@ -14,6 +14,8 @@ from app.lms.moodle_web import (
     parse_assign_detail_html,
     parse_course_activities_html,
     parse_gradebook_html,
+    parse_user_profile_html,
+    pick_student_group,
 )
 
 ALMATY_TZ = ZoneInfo("Asia/Almaty")
@@ -395,3 +397,99 @@ def test_parse_gradebook_html_strips_moodle4_action_menu_and_type_badges() -> No
     assert grades[0].item_name == "Midterm"
     assert grades[0].grade_formatted == "91.50"
     assert grades[0].grade_raw == 91.5
+
+
+def test_parse_user_profile_html_extracts_name_groups_and_barcode() -> None:
+    en_html = """
+    <div class="page-header-headings"><h1>Bekzat Murat</h1></div>
+    <div class="profile_tree">
+      <section>
+        <dl>
+          <dt>Email address</dt>
+          <dd><a href="mailto:test">241234@astanait.edu.kz</a></dd>
+          <dt>Group</dt>
+          <dd><a href="/group/1">ISF52-EN-P81</a>, <a href="/group/2">SE-2401</a></dd>
+        </dl>
+      </section>
+    </div>
+    """
+    fullname, groups, barcode = parse_user_profile_html(en_html)
+    assert fullname == "Bekzat Murat"
+    assert groups == ["ISF52-EN-P81", "SE-2401"]
+    assert barcode == "241234"
+    assert pick_student_group([groups, ["CP52-EN-P62", "SE-2401"]]) == "SE-2401"
+
+    ru_html = """
+    <div class="page-header-headings"><h1>Айдана Серик</h1></div>
+    <div class="profile_tree">
+      <dl>
+        <dt>Адрес электронной почты</dt>
+        <dd>250987@astanait.edu.kz</dd>
+        <dt>Группы</dt>
+        <dd>BDA-2502, ALG-EN-P12</dd>
+      </dl>
+    </div>
+    """
+    ru_name, ru_groups, ru_barcode = parse_user_profile_html(ru_html)
+    assert ru_name == "Айдана Серик"
+    assert ru_groups == ["BDA-2502", "ALG-EN-P12"]
+    assert ru_barcode == "250987"
+    assert pick_student_group([ru_groups]) == "BDA-2502"
+
+
+@pytest.mark.asyncio
+async def test_moodle_web_scrapes_student_profile_via_user_view() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/my/":
+            return httpx.Response(
+                200,
+                text='<script>M.cfg = {"sesskey":"s1","userId":11454};</script>'
+                '<span class="usertext">Bekzat Murat</span>'
+                '<a href="/course/view.php?id=3590">InfoSec</a>',
+            )
+        if path == "/user/view.php":
+            assert request.url.params["id"] == "11454"
+            assert request.url.params["course"] == "3590"
+            return httpx.Response(
+                200,
+                text="""
+                <div class="page-header-headings"><h1>InfoSec | Teacher Name</h1></div>
+                <span class="usertext">Bekzat Murat</span>
+                <div class="profile_tree">
+                  <dl>
+                    <dt>Email address</dt><dd>241234@astanait.edu.kz</dd>
+                    <dt>Group</dt><dd>ISF52-EN-P81, SE-2401</dd>
+                  </dl>
+                </div>
+                """,
+            )
+        if path == "/lib/ajax/service.php":
+            return httpx.Response(200, json=[{"error": True}])
+        if path == "/course/view.php":
+            return httpx.Response(200, text="<ul></ul>")
+        if path == "/grade/report/user/index.php":
+            return httpx.Response(200, text='<table class="user-grade"><tbody></tbody></table>')
+        return httpx.Response(404)
+
+    settings = Settings(
+        _env_file=None,
+        telegram_bot_token="123:ABC",
+        telegram_chat_id=1,
+        moodle_base_url="https://lms.example.edu",
+        moodle_auth_mode="cookie",
+        moodle_session_cookie="sess1",
+    )
+    async_client = httpx.AsyncClient(
+        base_url="https://lms.example.edu",
+        transport=httpx.MockTransport(handler),
+    )
+    client = MoodleWebClient(settings, http_client=async_client)
+    try:
+        snapshot = await client.fetch_snapshot()
+    finally:
+        await async_client.aclose()
+
+    assert snapshot.user_fullname == "Bekzat Murat"
+    assert snapshot.user_group == "SE-2401"
+    assert snapshot.user_barcode == "241234"

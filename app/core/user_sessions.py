@@ -40,6 +40,8 @@ async def save_user_cookie(
     telegram_user_id: int,
     cookie: str,
     user_fullname: str | None = None,
+    user_group: str | None = None,
+    user_barcode: str | None = None,
 ) -> None:
     encrypted_cookie = encrypt_cookie(settings, cookie)
     async with session_factory() as session:
@@ -52,6 +54,8 @@ async def save_user_cookie(
                 telegram_user_id=telegram_user_id,
                 encrypted_cookie=encrypted_cookie,
                 user_fullname=user_fullname,
+                user_group=user_group,
+                user_barcode=user_barcode,
                 expired_notified=False,
             )
             session.add(account)
@@ -60,6 +64,38 @@ async def save_user_cookie(
             account.expired_notified = False
             if user_fullname is not None:
                 account.user_fullname = user_fullname
+            if user_group is not None:
+                account.user_group = user_group
+            if user_barcode is not None:
+                account.user_barcode = user_barcode
+        await session.commit()
+
+
+async def get_user_account(
+    session_factory: async_sessionmaker[AsyncSession], telegram_user_id: int
+) -> MoodleUserAccountModel | None:
+    async with session_factory() as session:
+        return await session.get(MoodleUserAccountModel, telegram_user_id)
+
+
+async def update_user_profile(
+    session_factory: async_sessionmaker[AsyncSession],
+    telegram_user_id: int,
+    *,
+    user_fullname: str | None = None,
+    user_group: str | None = None,
+    user_barcode: str | None = None,
+) -> None:
+    async with session_factory() as session:
+        account = await session.get(MoodleUserAccountModel, telegram_user_id)
+        if account is None:
+            return
+        if user_fullname:
+            account.user_fullname = user_fullname
+        if user_group:
+            account.user_group = user_group
+        if user_barcode:
+            account.user_barcode = user_barcode
         await session.commit()
 
 

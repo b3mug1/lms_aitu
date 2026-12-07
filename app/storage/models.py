@@ -116,6 +116,8 @@ class SyncStateModel(Base):
     initialized: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     active_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
     user_fullname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    user_group: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_barcode: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_success_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -137,6 +139,8 @@ class MoodleUserAccountModel(Base):
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     encrypted_cookie: Mapped[str] = mapped_column(Text, nullable=False)
     user_fullname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    user_group: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_barcode: Mapped[str | None] = mapped_column(String(64), nullable=True)
     expired_notified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False

@@ -126,6 +126,8 @@ async def test_bot_commands_and_chat_authorization(
         fetched_at=now,
         mode="rest",
         user_fullname="Test Student",
+        user_group="SE-2401",
+        user_barcode="241234",
         courses=[CourseDTO(id=1, name="Algorithms", url="https://lms.example.edu/course/view.php?id=1")],
         assignments=[
             AssignmentDTO(
@@ -228,6 +230,8 @@ async def test_bot_commands_and_chat_authorization(
         ("/deadlines", "Homework 1"),
         ("/grades recent", "Quiz 1"),
         ("/status", "Работает штатно"),
+        ("/profile", "SE-2401"),
+        ("Профиль", "241234"),
         ("Сроки сдачи", "Homework 1"),
         ("Последние оценки", "Quiz 1"),
         ("Состояние", "Работает штатно"),
