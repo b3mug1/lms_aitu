@@ -6,7 +6,7 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
 from app.core.user_sessions import save_user_cookie
-from app.lms.base import CourseDTO, GradeDTO, LMSSnapshot
+from app.lms.base import CourseDTO, CourseFileDTO, GradeDTO, LMSSnapshot
 from app.notifications.personal import sync_personal_accounts
 
 
@@ -21,6 +21,7 @@ async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_ses
     await save_user_cookie(settings, db_session_factory, 101, "cookie_a")
     await save_user_cookie(settings, db_session_factory, 202, "cookie_b")
     scores = {"cookie_a": "70", "cookie_b": "80"}
+    files: dict[int, list[CourseFileDTO]] = {1: [], 2: []}
 
     async def fetch_snapshot(client):
         assert client._settings.moodle_sso_profile_dir is None
@@ -30,6 +31,7 @@ async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_ses
             fetched_at=datetime.now(timezone.utc),
             mode="cookie",
             courses=[CourseDTO(id=course_id, name=f"Course {course_id}")],
+            course_files={course_id: files[course_id]},
             grades=[
                 GradeDTO(
                     id=f"{course_id}:grade",
@@ -48,10 +50,18 @@ async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_ses
         assert baseline["sent"] == 0
 
         scores["cookie_a"] = "90"
+        files[2].append(CourseFileDTO(
+            id=42, title="Slides & examples.pptx", section_name="Week 3",
+            url="https://lms.example.edu/mod/resource/view.php?id=42",
+        ))
         changed = await sync_personal_accounts(settings, db_session_factory, bot)
-        assert changed["sent"] == 1
-        assert bot.send_message.call_args.kwargs["chat_id"] == 101
+        assert changed["sent"] == 2
+        messages = {call.kwargs["chat_id"]: call.kwargs["text"] for call in bot.send_message.call_args_list}
+        assert "90" in messages[101]
+        assert "Course 2" in messages[202]
+        assert "Week 3" in messages[202]
+        assert "Slides &amp; examples.pptx" in messages[202]
 
         again = await sync_personal_accounts(settings, db_session_factory, bot)
         assert again["sent"] == 0
-        assert bot.send_message.call_count == 1
+        assert bot.send_message.call_count == 2

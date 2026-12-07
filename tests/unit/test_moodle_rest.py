@@ -45,6 +45,18 @@ async def test_moodle_rest_fetches_courses_assignments_quizzes_and_grades() -> N
                 200,
                 json=[{"id": 10, "fullname": "Algorithms", "shortname": "ALG-101"}],
             )
+        if fn == "core_course_get_contents":
+            assert body["courseid"] == ["10"]
+            return httpx.Response(200, json=[{
+                "name": "Week 3",
+                "modules": [
+                    {"id": 711, "name": "Slides.pptx", "modname": "resource", "url": "/file"},
+                    {
+                        "id": 712, "name": "Hidden", "modname": "resource", "url": "/hidden",
+                        "uservisible": False,
+                    },
+                ],
+            }])
         if fn == "mod_assign_get_assignments":
             return httpx.Response(
                 200,
@@ -165,6 +177,10 @@ async def test_moodle_rest_fetches_courses_assignments_quizzes_and_grades() -> N
     assert snapshot.user_fullname == "Ivan Ivanov"
     assert len(snapshot.courses) == 1
     assert snapshot.courses[0].name == "Algorithms"
+    [course_file] = snapshot.course_files[10]
+    assert course_file.id == 711
+    assert course_file.section_name == "Week 3"
+    assert course_file.url == "https://lms.example.edu/mod/resource/view.php?id=711"
 
     by_id = {a.id: a for a in snapshot.assignments}
     assert set(by_id.keys()) == {"assign:901", "quiz:902"}

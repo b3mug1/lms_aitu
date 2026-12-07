@@ -1,12 +1,23 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import text
 
 from app.core.config import Settings
-from app.lms.base import AssignmentDTO, CourseDTO, GradeDTO, LMSAuthError, LMSConnectionError, LMSSnapshot
+from app.core.database import create_engine_and_session_factory, init_db
+from app.lms.base import (
+    AssignmentDTO,
+    CourseDTO,
+    CourseFileDTO,
+    GradeDTO,
+    LMSAuthError,
+    LMSConnectionError,
+    LMSSnapshot,
+)
 from app.notifications.service import SyncService
+from app.storage.models import PersonalSyncStateModel, SyncStateModel
 from app.storage.repository import LMSRepository
 
 
@@ -52,6 +63,60 @@ class MutableClock:
     def advance(self, **kwargs) -> datetime:
         self.current += timedelta(**kwargs)
         return self.current
+
+
+async def test_course_file_baseline_survives_missing_listings_and_restart(
+    sample_settings, db_session_factory, fixed_now,
+):
+    course = CourseDTO(id=10, name="Algorithms")
+    old_file = CourseFileDTO(
+        id=11, title="Reading.pdf", url="https://lms.example.edu/mod/resource/view.php?id=11"
+    )
+    new_file = CourseFileDTO(
+        id=12, title="Slides.pptx", section_name="Week 3",
+        url="https://lms.example.edu/mod/resource/view.php?id=12",
+    )
+    unavailable = LMSSnapshot(fetched_at=fixed_now, mode="web", courses=[course])
+    baseline = unavailable.model_copy(update={"course_files": {10: [old_file]}})
+    changed = baseline.model_copy(update={"course_files": {10: [old_file, new_file]}})
+    sender = RecordingSender()
+    service = SyncService(
+        sample_settings, FakeLMSClient([unavailable, baseline, unavailable]), db_session_factory, sender
+    )
+    assert (await service.sync_once()).is_bootstrap
+    assert (await service.sync_once()).notifications_sent == 0
+    assert (await service.sync_once()).notifications_sent == 0
+
+    restarted = SyncService(
+        sample_settings, FakeLMSClient([changed, changed]), db_session_factory, sender
+    )
+    assert (await restarted.sync_once()).notifications_sent == 1
+    assert "Week 3" in sender.messages[-1]
+    assert "Slides.pptx" in sender.messages[-1]
+    assert (await restarted.sync_once()).notifications_sent == 0
+
+
+async def test_file_tracking_migration_preserves_existing_notification_state():
+    engine, session_factory = create_engine_and_session_factory("sqlite+aiosqlite:///:memory:")
+    try:
+        await init_db(engine)
+        async with session_factory() as session:
+            session.add(SyncStateModel(id=1, initialized=True))
+            session.add(PersonalSyncStateModel(telegram_user_id=202, grades_json='{"grade": [90]}'))
+            await session.commit()
+        async with engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE sync_state DROP COLUMN course_files_json"))
+            await conn.execute(text("ALTER TABLE personal_sync_states DROP COLUMN course_files_json"))
+
+        await init_db(engine)
+        async with session_factory() as session:
+            owner = await session.get(SyncStateModel, 1)
+            personal = await session.get(PersonalSyncStateModel, 202)
+            assert owner is not None and owner.initialized and owner.course_files_json == "{}"
+            assert personal is not None and personal.course_files_json == "{}"
+            assert personal.grades_json == '{"grade": [90]}'
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

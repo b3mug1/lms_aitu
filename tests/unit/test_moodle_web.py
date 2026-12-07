@@ -146,7 +146,27 @@ async def test_moodle_web_login_and_scrape_flow() -> None:
                   <li class="activity modtype_assign">
                     <a href="/mod/assign/view.php?id=700">Project Proposal</a>
                   </li>
+                  <li class="section" data-sectionname="Week 2">
+                    <a href="/mod/resource/view.php?id=701">Reading.pdf</a>
+                  </li>
+                  <li class="section section-summary">
+                    <h3 class="sectionname"><a href="/course/section.php?id=25">Week 3</a></h3>
+                  </li>
                 </ul>
+                """,
+            )
+        if path == "/course/section.php":
+            assert request.url.params["id"] == "25"
+            return httpx.Response(
+                200,
+                text="""
+                <li class="activity modtype_resource">
+                  <a href="../mod/resource/view.php?id=702&amp;redirect=1">
+                    <span class="instancename">Slides.pptx<span class="accesshide">File</span></span>
+                  </a>
+                </li>
+                <li class="activity dimmed"><a href="/mod/resource/view.php?id=703">Hidden</a></li>
+                <a href="https://other.example.edu/mod/resource/view.php?id=704">External</a>
                 """,
             )
         if path == "/mod/assign/view.php":
@@ -206,6 +226,12 @@ async def test_moodle_web_login_and_scrape_flow() -> None:
     assert snapshot.assignments[0].submitted is False
     assert len(snapshot.grades) == 1
     assert snapshot.grades[0].grade_raw == 100.0
+    files = {item.id: item for item in snapshot.course_files[5]}
+    assert set(files) == {701, 702}
+    assert files[701].section_name == "Week 2"
+    assert files[702].title == "Slides.pptx"
+    assert files[702].section_name == "Week 3"
+    assert files[702].url == "https://lms.example.edu/mod/resource/view.php?id=702"
 
 
 @pytest.mark.asyncio
