@@ -389,6 +389,9 @@ def create_bot_router(
         if message.from_user is None:
             await message.answer("Не удалось определить Telegram-пользователя.")
             return
+        if message.chat.id == settings.telegram_chat_id and command is not None:
+            await cmd_setcookie(message, command)
+            return
         secret_message_deleted = True
         try:
             await message.delete()

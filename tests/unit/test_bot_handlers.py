@@ -256,4 +256,13 @@ async def test_bot_commands_and_chat_authorization(
     assert tg_session.deleted_message_ids == [14]
     assert any("Сессия Moodle обновлена" in text for _, text in tg_session.sent_texts)
 
+    tg_session.sent_texts.clear()
+    await dp.feed_update(
+        bot,
+        _make_command_update(16, sample_settings.telegram_chat_id, "/connect MoodleSession=owner_cookie"),
+    )
+    assert lms_stub.updated_cookies == ["fresh_cookie_123", "owner_cookie"]
+    assert tg_session.deleted_message_ids == [14, 16]
+    assert any("Сессия Moodle обновлена" in text for _, text in tg_session.sent_texts)
+
     await bot.session.close()

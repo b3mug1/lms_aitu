@@ -8,6 +8,7 @@ from pydantic import SecretStr
 from app.core.user_sessions import save_user_cookie
 from app.lms.base import CourseDTO, CourseFileDTO, GradeDTO, LMSSnapshot
 from app.notifications.personal import sync_personal_accounts
+from app.storage.models import PersonalSyncStateModel
 
 
 @pytest.mark.asyncio
@@ -20,6 +21,12 @@ async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_ses
     )
     await save_user_cookie(settings, db_session_factory, 101, "cookie_a")
     await save_user_cookie(settings, db_session_factory, 202, "cookie_b")
+    await save_user_cookie(settings, db_session_factory, settings.telegram_chat_id, "owner_cookie")
+    async with db_session_factory() as session:
+        session.add(PersonalSyncStateModel(
+            telegram_user_id=settings.telegram_chat_id, pending_messages_json='["duplicate"]',
+        ))
+        await session.commit()
     scores = {"cookie_a": "70", "cookie_b": "80"}
     attendance_percentages = {"cookie_a": "100%", "cookie_b": "100%"}
     files: dict[int, list[CourseFileDTO]] = {1: [], 2: []}

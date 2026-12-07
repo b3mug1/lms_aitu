@@ -154,7 +154,11 @@ async def keep_alive_all_student_sessions(
         return {"total": 0, "active": 0, "rotated": 0, "expired": 0, "errors": 0}
 
     async with session_factory() as session:
-        result = await session.execute(select(MoodleUserAccountModel))
+        result = await session.execute(
+            select(MoodleUserAccountModel).where(
+                MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id
+            )
+        )
         accounts = list(result.scalars().all())
 
     if not accounts:

@@ -46,6 +46,7 @@ async def sync_personal_accounts(
                     PersonalSyncStateModel,
                     PersonalSyncStateModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
                 )
+                .where(MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id)
                 .order_by(PersonalSyncStateModel.last_checked_at.asc().nullsfirst())
             )).all()
         )

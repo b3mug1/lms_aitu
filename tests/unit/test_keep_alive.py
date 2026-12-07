@@ -33,6 +33,7 @@ async def test_keep_alive_empty_accounts(settings: Settings) -> None:
     engine, session_factory = create_engine_and_session_factory(settings.database_url)
     await init_db(engine)
 
+    await save_user_cookie(settings, session_factory, settings.telegram_chat_id, "owner_cookie")
     stats = await keep_alive_all_student_sessions(settings, session_factory)
     assert stats["total"] == 0
     assert stats["active"] == 0
