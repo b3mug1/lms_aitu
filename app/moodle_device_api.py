@@ -128,10 +128,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             encrypted = encrypt_cookie(settings, cookie)
             if account is None:
                 session.add(MoodleUserAccountModel(
-                    telegram_user_id=device.telegram_user_id, encrypted_cookie=encrypted,
+                    telegram_user_id=device.telegram_user_id,
+                    encrypted_cookie=encrypted,
+                    expired_notified=False,
                 ))
             else:
                 account.encrypted_cookie = encrypted
+                account.expired_notified = False
                 if pairing and device.moodle_user_id is None:
                     state = await session.get(PersonalSyncStateModel, device.telegram_user_id)
                     if state is not None:

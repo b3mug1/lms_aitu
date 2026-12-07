@@ -8,7 +8,7 @@ import pytest
 
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
-from app.core.keep_alive import keep_alive_all_student_sessions, reset_user_expired_notification
+from app.core.keep_alive import keep_alive_all_student_sessions
 from app.core.user_sessions import load_user_cookie, save_user_cookie
 
 
@@ -101,7 +101,6 @@ async def test_keep_alive_expired_session(settings: Settings) -> None:
 
     tg_id = 445566
     await save_user_cookie(settings, session_factory, tg_id, "expired_cookie")
-    reset_user_expired_notification(tg_id)
 
     mock_resp = MagicMock(spec=httpx.Response)
     mock_resp.status_code = 200
@@ -127,3 +126,47 @@ async def test_keep_alive_expired_session(settings: Settings) -> None:
         assert mock_bot.send_message.call_count == 1  # Still 1, no duplicate notification!
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_keep_alive_expired_flag_persists_across_restarts_and_resets_on_reconnect(
+    tmp_path, settings: Settings
+) -> None:
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'keep_alive_restart.db').as_posix()}"
+    restart_settings = settings.model_copy(update={"database_url": db_url})
+
+    engine1, factory1 = create_engine_and_session_factory(db_url)
+    await init_db(engine1)
+
+    tg_id = 556677
+    await save_user_cookie(restart_settings, factory1, tg_id, "expired_cookie_1")
+
+    expired_resp = MagicMock(spec=httpx.Response)
+    expired_resp.status_code = 200
+    expired_resp.url = httpx.URL("https://lms.astanait.edu.kz/login/index.php")
+    expired_resp.text = '<html><form id="login">Войти</form></html>'
+    expired_resp.cookies = {}
+
+    mock_bot = AsyncMock()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=expired_resp))
+        await keep_alive_all_student_sessions(restart_settings, factory1, mock_bot)
+    assert mock_bot.send_message.call_count == 1
+    await engine1.dispose()
+
+    # Simulate process restart with a brand new engine/session factory
+    engine2, factory2 = create_engine_and_session_factory(db_url)
+    await init_db(engine2)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=expired_resp))
+        stats_after_restart = await keep_alive_all_student_sessions(restart_settings, factory2, mock_bot)
+    assert stats_after_restart["expired"] == 1
+    assert mock_bot.send_message.call_count == 1
+
+    # Reconnecting via save_user_cookie resets expired_notified so future expirations alert again
+    await save_user_cookie(restart_settings, factory2, tg_id, "fresh_cookie_2")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=expired_resp))
+        await keep_alive_all_student_sessions(restart_settings, factory2, mock_bot)
+    assert mock_bot.send_message.call_count == 2
+    await engine2.dispose()

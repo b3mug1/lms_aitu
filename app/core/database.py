@@ -46,6 +46,10 @@ async def init_db(engine: AsyncEngine) -> None:
         )
         if "user_fullname" not in columns:
             await conn.execute(text("ALTER TABLE moodle_user_accounts ADD COLUMN user_fullname VARCHAR(255)"))
+        if "expired_notified" not in columns:
+            await conn.execute(
+                text("ALTER TABLE moodle_user_accounts ADD COLUMN expired_notified BOOLEAN NOT NULL DEFAULT FALSE")
+            )
         personal_columns = await conn.run_sync(
             lambda sync_conn: {
                 column["name"]

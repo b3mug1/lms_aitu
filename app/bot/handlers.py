@@ -22,7 +22,6 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.keep_alive import reset_user_expired_notification
 from app.core.moodle_devices import create_pairing_code
 from app.core.user_sessions import (
     UserSessionError,
@@ -428,7 +427,6 @@ def create_bot_router(
             await save_user_cookie(
                 settings, session_factory, message.from_user.id, cookie_value
             )
-            reset_user_expired_notification(message.from_user.id)
         except UserSessionError:
             await message.answer("Не удалось безопасно сохранить сессию Moodle.")
             return

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
@@ -17,7 +17,14 @@ from app.lms.base import (
     LMSSnapshot,
 )
 from app.notifications.service import SyncService
-from app.storage.models import PersonalSyncStateModel, SyncStateModel
+from app.storage.models import (
+    AssignmentModel,
+    CourseModel,
+    GradeModel,
+    PersonalSyncStateModel,
+    SentDeadlineReminderModel,
+    SyncStateModel,
+)
 from app.storage.repository import LMSRepository
 
 
@@ -120,6 +127,43 @@ async def test_file_tracking_migration_preserves_existing_notification_state():
             assert owner.attendance_json == personal.attendance_json == "{}"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_prune_courses_removes_old_course_data_and_keeps_active_courses(
+    db_session_factory, fixed_now
+):
+    async with db_session_factory() as session:
+        session.add_all([
+            CourseModel(id=1, name="Current"),
+            CourseModel(id=2, name="Old semester"),
+            AssignmentModel(id="assign:1", course_id=1, title="Current HW"),
+            AssignmentModel(id="assign:2", course_id=2, title="Old HW"),
+            GradeModel(
+                id="1:grade", course_id=1, item_name="Current grade",
+                grade_formatted="90",
+            ),
+            GradeModel(
+                id="2:grade", course_id=2, item_name="Old grade",
+                grade_formatted="80",
+            ),
+            SentDeadlineReminderModel(
+                assignment_id="assign:2", due_at_epoch=100,
+                threshold_minutes=60, sent_at=fixed_now,
+            ),
+        ])
+        await session.commit()
+
+        repository = LMSRepository(session)
+        assert await repository.prune_courses(set()) == 0
+        assert await repository.prune_courses({1}) == 1
+        assert await repository.prune_courses({1}) == 0
+        await session.commit()
+
+        assert [course.id for course in await repository.list_courses()] == [1]
+        assert set(await repository.get_assignments_map()) == {"assign:1"}
+        assert set(await repository.get_grades_map()) == {"1:grade"}
+        assert await session.scalar(select(SentDeadlineReminderModel.id)) is None
 
 
 async def test_attendance_notifies_when_a_mark_is_posted_at_the_same_percentage(

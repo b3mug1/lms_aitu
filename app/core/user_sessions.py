@@ -52,10 +52,12 @@ async def save_user_cookie(
                 telegram_user_id=telegram_user_id,
                 encrypted_cookie=encrypted_cookie,
                 user_fullname=user_fullname,
+                expired_notified=False,
             )
             session.add(account)
         else:
             account.encrypted_cookie = encrypted_cookie
+            account.expired_notified = False
             if user_fullname is not None:
                 account.user_fullname = user_fullname
         await session.commit()

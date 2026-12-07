@@ -21,14 +21,6 @@ from app.storage.models import MoodleUserAccountModel
 
 logger = logging.getLogger(__name__)
 
-# In-memory tracking of users already alerted about expired session to avoid notification loops
-_notified_expired_users: set[int] = set()
-
-
-def reset_user_expired_notification(telegram_user_id: int) -> None:
-    """Clear expired notification flag when a user connects or updates their session."""
-    _notified_expired_users.discard(telegram_user_id)
-
 
 async def _touch_single_user(
     settings: Settings,
@@ -87,32 +79,43 @@ async def _touch_single_user(
                 account.telegram_user_id,
                 account.user_fullname,
             )
-            if bot and account.telegram_user_id not in _notified_expired_users:
-                _notified_expired_users.add(account.telegram_user_id)
-                try:
-                    await bot.send_message(
-                        chat_id=account.telegram_user_id,
-                        text=(
-                            "⚠️ <b>Сессия в Moodle была завершена</b>\n\n"
-                            "Возможно, вы нажали «Выход» на сайте Moodle или университет сбросил старые токены.\n"
-                            "Чтобы снова получать обновления, отправьте команду /connect."
-                        ),
-                        parse_mode="HTML",
+            if bot and not account.expired_notified:
+                async with session_factory() as session:
+                    claim = await session.execute(
+                        update(MoodleUserAccountModel)
+                        .where(
+                            MoodleUserAccountModel.telegram_user_id == account.telegram_user_id,
+                            MoodleUserAccountModel.encrypted_cookie == account.encrypted_cookie,
+                            MoodleUserAccountModel.expired_notified.is_(False),
+                        )
+                        .values(expired_notified=True)
                     )
-                except TelegramAPIError as err:
-                    logger.debug(
-                        "Could not notify user %s about expired session: %s",
-                        account.telegram_user_id,
-                        err,
-                    )
+                    await session.commit()
+                if claim.rowcount:
+                    try:
+                        await bot.send_message(
+                            chat_id=account.telegram_user_id,
+                            text=(
+                                "⚠️ <b>Сессия в Moodle была завершена</b>\n\n"
+                                "Возможно, вы нажали «Выход» на сайте Moodle или университет сбросил старые токены.\n"
+                                "Чтобы снова получать обновления, отправьте команду /connect."
+                            ),
+                            parse_mode="HTML",
+                        )
+                    except TelegramAPIError as err:
+                        logger.debug(
+                            "Could not notify user %s about expired session: %s",
+                            account.telegram_user_id,
+                            err,
+                        )
             return "expired"
 
         if not 200 <= resp.status_code < 300:
             return "error"
 
-        _notified_expired_users.discard(account.telegram_user_id)
-
-        changes = {}
+        changes: dict[str, object] = {}
+        if account.expired_notified:
+            changes["expired_notified"] = False
         if new_cookie and new_cookie != cookie:
             changes["encrypted_cookie"] = encrypt_cookie(settings, new_cookie)
 
