@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.lms.base import GradeDTO, LMSClient, LMSError, LMSSnapshot
 from app.lms.client import AutoMoodleClient
+from app.notifications.course_files import diff_course_files
 from app.notifications.formatter import (
     format_deadline_changed,
     format_deadline_reminder,
@@ -296,6 +297,9 @@ class SyncService:
                 outbound_messages.insert(
                     0, format_welcome_message(snapshot, tz, upcoming_count)
                 )
+
+            state.course_files_json, file_messages = diff_course_files(snapshot, state.course_files_json)
+            outbound_messages.extend(file_messages)
 
             # Deliver outbound messages BEFORE committing state so transient Telegram errors retry cleanly
             for msg in outbound_messages:

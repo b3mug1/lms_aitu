@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.core.user_sessions import UserSessionError, decrypt_cookie
 from app.lms.base import LMSError
 from app.lms.client import AutoMoodleClient
+from app.notifications.course_files import diff_course_files
 from app.notifications.formatter import (
     format_deadline_changed,
     format_deadline_reminder,
@@ -113,6 +114,7 @@ async def sync_personal_accounts(
                             assignments_json=json.dumps(assignments),
                             reminders_json="[]",
                             pending_messages_json="[]",
+                            course_files_json=diff_course_files(snapshot, "{}")[0],
                             last_checked_at=now,
                         )
                     )
@@ -156,6 +158,8 @@ async def sync_personal_accounts(
                             messages.append(format_deadline_reminder(item, min(matching), settings.tz_info, now))
                             reminded.add(reminder_key)
 
+                state.course_files_json, file_messages = diff_course_files(snapshot, state.course_files_json)
+                messages.extend(file_messages)
                 pending = [chunk for message in messages for chunk in split_telegram_message(message)]
                 state.grades_json = json.dumps(grades)
                 state.assignments_json = json.dumps(assignments)

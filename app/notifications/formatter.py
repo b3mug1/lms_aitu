@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from app.lms.base import AssignmentDTO, CourseDTO, GradeDTO, LMSSnapshot
+from app.lms.base import AssignmentDTO, CourseDTO, CourseFileDTO, GradeDTO, LMSSnapshot
 from app.scholarship import (
     check_admission,
     classify_final_exam_outcome,
@@ -22,6 +22,14 @@ _MODULE_LABELS = {
     "workshop": "Семинар",
     "lesson": "Лекция",
 }
+
+
+def format_new_course_file(course_name: str, item: CourseFileDTO) -> str:
+    lines = ["📎 <b>Новый файл в Moodle</b>", f"Курс: {_esc(course_name)}"]
+    if item.section_name:
+        lines.append(f"Раздел: {_esc(item.section_name)}")
+    lines.append(f'<a href="{_esc(item.url)}">{_esc(item.title or "Открыть файл")}</a>')
+    return "\n".join(lines)
 
 
 def plural_ru(value: int, forms: tuple[str, str, str]) -> str:
