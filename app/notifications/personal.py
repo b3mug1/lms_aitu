@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.core.user_sessions import UserSessionError, decrypt_cookie
 from app.lms.base import LMSError
 from app.lms.client import AutoMoodleClient
+from app.notifications.attendance import diff_attendance, is_attendance_grade
 from app.notifications.course_files import diff_course_files
 from app.notifications.formatter import (
     format_deadline_changed,
@@ -115,6 +116,9 @@ async def sync_personal_accounts(
                             reminders_json="[]",
                             pending_messages_json="[]",
                             course_files_json=diff_course_files(snapshot, "{}")[0],
+                            attendance_json=diff_attendance(
+                                snapshot.grades, "{}", known_grade_ids=set(), notify=False
+                            )[0],
                             last_checked_at=now,
                         )
                     )
@@ -128,6 +132,8 @@ async def sync_personal_accounts(
                 messages: list[str] = []
 
                 for grade in snapshot.grades:
+                    if is_attendance_grade(grade):
+                        continue
                     old = previous_grades.get(grade.id)
                     if old is None:
                         messages.append(format_grade_notification(grade))
@@ -160,6 +166,11 @@ async def sync_personal_accounts(
 
                 state.course_files_json, file_messages = diff_course_files(snapshot, state.course_files_json)
                 messages.extend(file_messages)
+                state.attendance_json, attendance_messages = diff_attendance(
+                    snapshot.grades, state.attendance_json,
+                    known_grade_ids=set(previous_grades), notify=True,
+                )
+                messages.extend(attendance_messages)
                 pending = [chunk for message in messages for chunk in split_telegram_message(message)]
                 state.grades_json = json.dumps(grades)
                 state.assignments_json = json.dumps(assignments)

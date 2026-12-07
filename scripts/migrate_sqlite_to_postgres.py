@@ -48,11 +48,10 @@ async def migrate(source: Path, target_url: str) -> dict[str, int]:
                 }
             )
             for table in TABLES:
-                columns = table.c
-                if table is SyncStateModel.__table__ and "course_files_json" not in sync_state_columns:
-                    statement = select(*(column for column in columns if column.name != "course_files_json"))
-                else:
-                    statement = select(table)
+                statement = select(table)
+                if table is SyncStateModel.__table__:
+                    optional = {"course_files_json", "attendance_json"} - sync_state_columns
+                    statement = select(*(column for column in table.c if column.name not in optional))
                 result = await connection.execute(statement)
                 rows_by_table[table.name] = [
                     {

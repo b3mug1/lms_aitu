@@ -191,10 +191,30 @@ async def test_moodle_web_login_and_scrape_flow() -> None:
                       <td class="column-range">0–100</td>
                       <td class="column-percentage">100 %</td>
                     </tr>
+                    <tr>
+                      <th class="column-itemname"><a href="/mod/attendance/view.php?id=705">Attendance</a></th>
+                      <td class="column-grade">90</td>
+                      <td class="column-range">0–100</td>
+                      <td class="column-percentage">90 %</td>
+                    </tr>
                   </tbody>
                 </table>
                 """,
             )
+        if path == "/mod/attendance/view.php":
+            assert request.url.params["id"] == "705"
+            assert request.url.params["view"] == "5"
+            return httpx.Response(200, text="""
+                <table class="generaltable attwidth">
+                  <thead><tr><th class="statuscol">Status</th></tr></thead>
+                  <tbody>
+                    <tr><td class="datecol">Mon 1</td><td class="statuscol">Present</td><td class="pointscol">2 / 2</td></tr>
+                    <tr><td class="datecol">Mon 8</td><td class="statuscol">Absent</td><td class="pointscol">0 / 2</td></tr>
+                    <tr><td class="datecol">Mon 15</td><td class="statuscol">?</td><td class="pointscol">? / 2</td></tr>
+                  </tbody>
+                </table>
+                <table class="attlist"><tr><td>Percentage over completed sessions</td><td>50,0%</td></tr></table>
+            """)
         return httpx.Response(404, text="not found")
 
     settings = Settings(
@@ -224,8 +244,13 @@ async def test_moodle_web_login_and_scrape_flow() -> None:
     assert len(snapshot.assignments) == 1
     assert snapshot.assignments[0].due_at == datetime(2026, 11, 14, 18, 59, tzinfo=timezone.utc)
     assert snapshot.assignments[0].submitted is False
-    assert len(snapshot.grades) == 1
+    assert len(snapshot.grades) == 2
     assert snapshot.grades[0].grade_raw == 100.0
+    attendance = snapshot.grades[1]
+    assert attendance.module_type == "attendance"
+    assert attendance.attendance_percentage == 50
+    assert attendance.attendance_marks is not None
+    assert list(attendance.attendance_marks.values()) == ["Present", "Absent"]
     files = {item.id: item for item in snapshot.course_files[5]}
     assert set(files) == {701, 702}
     assert files[701].section_name == "Week 2"

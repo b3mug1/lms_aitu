@@ -107,6 +107,8 @@ async def test_file_tracking_migration_preserves_existing_notification_state():
         async with engine.begin() as conn:
             await conn.execute(text("ALTER TABLE sync_state DROP COLUMN course_files_json"))
             await conn.execute(text("ALTER TABLE personal_sync_states DROP COLUMN course_files_json"))
+            await conn.execute(text("ALTER TABLE sync_state DROP COLUMN attendance_json"))
+            await conn.execute(text("ALTER TABLE personal_sync_states DROP COLUMN attendance_json"))
 
         await init_db(engine)
         async with session_factory() as session:
@@ -115,8 +117,42 @@ async def test_file_tracking_migration_preserves_existing_notification_state():
             assert owner is not None and owner.initialized and owner.course_files_json == "{}"
             assert personal is not None and personal.course_files_json == "{}"
             assert personal.grades_json == '{"grade": [90]}'
+            assert owner.attendance_json == personal.attendance_json == "{}"
     finally:
         await engine.dispose()
+
+
+async def test_attendance_notifies_when_a_mark_is_posted_at_the_same_percentage(
+    sample_settings, db_session_factory, fixed_now,
+):
+    grade = GradeDTO(
+        id="5:attendance:71", course_id=5, course_name="Software Architecture",
+        item_name="Attendance", module_type="attendance", grade_formatted="100.00",
+        grade_raw=100, grade_max=100, attendance_percentage=100,
+        attendance_marks={"1": "Present"},
+    )
+    present = grade.model_copy(update={"attendance_marks": {"1": "Present", "2": "Present"}})
+    unavailable = present.model_copy(update={"attendance_marks": None, "attendance_percentage": None})
+    absent = present.model_copy(update={
+        "attendance_percentage": 90,
+        "attendance_marks": {"1": "Present", "2": "Present", "3": "Absent"},
+    })
+    snapshots = [LMSSnapshot(fetched_at=fixed_now, mode="web", grades=[item]) for item in (
+        grade, present, unavailable, absent, absent,
+    )]
+    sender = RecordingSender()
+    service = SyncService(sample_settings, FakeLMSClient(snapshots), db_session_factory, sender)
+    await service.sync_once()
+    assert (await service.sync_once()).notifications_sent == 1
+    assert "Посещаемость: <b>100%</b>" in sender.messages[-1]
+    assert (await service.sync_once()).notifications_sent == 0
+    report = await service.sync_once()
+    assert report.notifications_sent == 1
+    assert report.updated_grades == 0
+    assert "Пропуск" in sender.messages[-1]
+    assert "100% → 90%" in sender.messages[-1]
+    assert "Оценка" not in sender.messages[-1]
+    assert (await service.sync_once()).notifications_sent == 0
 
 
 @pytest.mark.asyncio

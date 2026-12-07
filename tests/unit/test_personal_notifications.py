@@ -21,6 +21,7 @@ async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_ses
     await save_user_cookie(settings, db_session_factory, 101, "cookie_a")
     await save_user_cookie(settings, db_session_factory, 202, "cookie_b")
     scores = {"cookie_a": "70", "cookie_b": "80"}
+    attendance_percentages = {"cookie_a": "100%", "cookie_b": "100%"}
     files: dict[int, list[CourseFileDTO]] = {1: [], 2: []}
 
     async def fetch_snapshot(client):
@@ -39,7 +40,13 @@ async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_ses
                     course_name=f"Course {course_id}",
                     item_name="Exam",
                     grade_formatted=scores[cookie],
-                )
+                ),
+                GradeDTO(
+                    id=f"{course_id}:attendance", course_id=course_id,
+                    course_name=f"Course {course_id}", item_name="Attendance",
+                    module_type="attendance", grade_formatted="100.00",
+                    percentage=attendance_percentages[cookie],
+                ),
             ],
         )
 
@@ -65,3 +72,10 @@ async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_ses
         again = await sync_personal_accounts(settings, db_session_factory, bot)
         assert again["sent"] == 0
         assert bot.send_message.call_count == 2
+
+        attendance_percentages["cookie_b"] = "90%"
+        changed = await sync_personal_accounts(settings, db_session_factory, bot)
+        assert changed["sent"] == 1
+        assert bot.send_message.call_args.kwargs["chat_id"] == 202
+        assert "100% → 90%" in bot.send_message.call_args.kwargs["text"]
+        assert "Оценка" not in bot.send_message.call_args.kwargs["text"]

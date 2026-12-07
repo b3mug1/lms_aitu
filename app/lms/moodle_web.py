@@ -404,6 +404,43 @@ def parse_gradebook_html(
     return grades
 
 
+def parse_attendance_report_html(html: str) -> tuple[float | None, dict[str, str]] | None:
+    """Read the student's marked sessions and current percentage from Attendance."""
+    soup = BeautifulSoup(html, "html.parser")
+    table = soup.select_one("table.attwidth:has(th.statuscol)")
+    if table is None:
+        return None
+
+    marks: dict[str, str] = {}
+    for row in table.select("tbody tr"):
+        date = row.select_one("td.datecol")
+        status = row.select_one("td.statuscol")
+        points = row.select_one("td.pointscol")
+        if date is None or status is None or points is None:
+            continue
+        if not re.fullmatch(r"\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?", points.get_text(strip=True)):
+            continue
+        for link in status.select("a"):
+            link.decompose()
+        label = status.get_text(" ", strip=True)[:80]
+        if not label or label == "?":
+            continue
+        description = row.select_one("td.desccol")
+        session = date.get_text(" ", strip=True)
+        if description is not None:
+            session += "|" + description.get_text(" ", strip=True)
+        marks[stable_short_hash(session)] = label
+
+    # The first percentage in the summary describes completed sessions.
+    percentage = None
+    for cell in soup.select("table.attlist tr td:nth-of-type(2)"):
+        value = cell.get_text(" ", strip=True)
+        if "%" in value:
+            percentage = parse_first_float(value)
+            break
+    return percentage, marks
+
+
 async def renew_moodle_session(settings: Settings) -> str:
     """Reuse the owner's saved Microsoft sign-in to open the Moodle dashboard."""
     profile_dir = Path(settings.moodle_sso_profile_dir or "data/moodle_sso_profile").expanduser()
@@ -813,7 +850,27 @@ class MoodleWebClient:
                 if desc and not item.description:
                     item.description = desc
 
-        await asyncio.gather(*(_enrich_activity(item) for item in unique_candidates))
+        async def _enrich_attendance(grade: GradeDTO) -> None:
+            _, cmid = extract_mod_and_cmid(grade.url)
+            if not cmid or not cmid.isascii() or not cmid.isdecimal():
+                return
+            try:
+                async with semaphore:
+                    response = await self._get(f"/mod/attendance/view.php?id={cmid}&view=5")
+            except LMSConnectionError:
+                return
+            if response.status_code != 200 or is_login_page(
+                response.text, str(response.url), self._base_url
+            ):
+                return
+            report = parse_attendance_report_html(response.text)
+            if report is not None:
+                grade.attendance_percentage, grade.attendance_marks = report
+
+        await asyncio.gather(
+            *(_enrich_activity(item) for item in unique_candidates),
+            *(_enrich_attendance(grade) for grade in all_grades if grade.module_type == "attendance"),
+        )
         return all_grades
 
     async def _scrape_course_files(
@@ -829,7 +886,9 @@ class MoodleWebClient:
             except LMSConnectionError:
                 logger.warning("Could not fetch Moodle section for course %d", course.id)
                 return None
-            if section.status_code != 200 or self._requires_login(section):
+            if section.status_code != 200 or is_login_page(
+                section.text, str(section.url), self._base_url
+            ):
                 return None
             items, _ = parse_course_files_html(
                 section.text, course.id, self._base_url, str(section.url), name

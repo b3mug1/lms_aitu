@@ -64,7 +64,8 @@ async def init_db(engine: AsyncEngine) -> None:
         for table_name, columns in (
             ("sync_state", sync_columns), ("personal_sync_states", personal_columns)
         ):
-            if "course_files_json" not in columns:
-                await conn.execute(
-                    text(f"ALTER TABLE {table_name} ADD COLUMN course_files_json TEXT NOT NULL DEFAULT '{{}}'")
-                )
+            for column in ("course_files_json", "attendance_json"):
+                if column not in columns:
+                    await conn.execute(
+                        text(f"ALTER TABLE {table_name} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{{}}'")
+                    )

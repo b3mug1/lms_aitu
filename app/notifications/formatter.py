@@ -257,6 +257,37 @@ def format_deadline_reminder(
     return "\n".join(lines)
 
 
+def format_attendance_notification(
+    grade: GradeDTO,
+    percentage: float | None,
+    previous_percentage: float | None,
+    statuses: list[str],
+) -> str:
+    status_labels = {
+        "absent": "Пропуск",
+        "present": "Присутствие",
+        "late": "Опоздание",
+        "excused": "Уважительная причина",
+    }
+    lines = [
+        "<b>Отмечена посещаемость</b>",
+        f"Курс: {_esc(grade.course_name or f'#{grade.course_id}')}",
+    ]
+    labels = dict.fromkeys(status_labels.get(status.casefold(), status) for status in statuses)
+    if labels:
+        lines.append(f"Отметка: {_esc(', '.join(labels))}")
+    if percentage is not None:
+        current = f"{percentage:.2f}".rstrip("0").rstrip(".") + "%"
+        if previous_percentage is not None and previous_percentage != percentage:
+            old = f"{previous_percentage:.2f}".rstrip("0").rstrip(".") + "%"
+            current = f"{old} → {current}"
+        lines.append(f"Посещаемость: <b>{current}</b>")
+    link = _format_link(grade.url)
+    if link:
+        lines.append(link)
+    return "\n".join(lines)
+
+
 def format_grade_notification(
     grade: GradeDTO,
     is_update: bool = False,
