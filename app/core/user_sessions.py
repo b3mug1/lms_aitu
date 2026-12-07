@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import SecretStr
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from app.core.config import Settings
-from app.storage.models import MoodleUserAccountModel, PersonalSyncStateModel
+from app.storage.models import MoodleDeviceModel, MoodleUserAccountModel, PersonalSyncStateModel
 
 
 class UserSessionError(Exception):
@@ -42,6 +43,9 @@ async def save_user_cookie(
 ) -> None:
     encrypted_cookie = encrypt_cookie(settings, cookie)
     async with session_factory() as session:
+        await session.execute(
+            delete(MoodleDeviceModel).where(MoodleDeviceModel.telegram_user_id == telegram_user_id)
+        )
         account = await session.get(MoodleUserAccountModel, telegram_user_id)
         if account is None:
             account = MoodleUserAccountModel(
@@ -74,15 +78,17 @@ async def delete_user_account(
     session_factory: async_sessionmaker[AsyncSession], telegram_user_id: int
 ) -> bool:
     async with session_factory() as session:
+        revoked = await session.execute(
+            delete(MoodleDeviceModel).where(MoodleDeviceModel.telegram_user_id == telegram_user_id)
+        )
         account = await session.get(MoodleUserAccountModel, telegram_user_id)
-        if account is None:
-            return False
-        await session.delete(account)
+        if account is not None:
+            await session.delete(account)
         state = await session.get(PersonalSyncStateModel, telegram_user_id)
         if state is not None:
             await session.delete(state)
         await session.commit()
-        return True
+        return account is not None or bool(revoked.rowcount)
 
 
 async def user_account_exists(

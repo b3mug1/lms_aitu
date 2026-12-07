@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.keep_alive import reset_user_expired_notification
+from app.core.moodle_devices import create_pairing_code
 from app.core.user_sessions import (
     UserSessionError,
     delete_user_account,
@@ -453,6 +454,23 @@ def create_bot_router(
         if not secret_message_deleted:
             lines.append("Не удалось удалить исходное сообщение с cookie; удалите его вручную.")
         await _reply_chunked(message, "\n".join(lines), reply_markup=MAIN_MENU)
+
+    @router.message(Command("pair_mac"))
+    async def cmd_pair_mac(message: Message) -> None:
+        if message.chat.type != "private" or message.from_user is None:
+            await message.answer("Откройте личный чат с ботом и отправьте /pair_mac.")
+            return
+        if message.chat.id == settings.telegram_chat_id:
+            await message.answer("Эта команда предназначена для личных аккаунтов пользователей.")
+            return
+        if not settings.moodle_device_api_url or not settings.moodle_cookie_encryption_key:
+            await message.answer("Автоподключение Mac пока не настроено на сервере.")
+            return
+        code = await create_pairing_code(session_factory, message.from_user.id)
+        await message.answer(
+            "Вставьте этот одноразовый код в программу на своём Mac. Код действует 15 минут.\n"
+            f"<code>{escape(code)}</code>"
+        )
 
     @router.message(Command("disconnect"))
     async def cmd_disconnect(message: Message) -> None:

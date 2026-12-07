@@ -444,7 +444,16 @@ def parse_attendance_report_html(html: str) -> tuple[float | None, dict[str, str
 async def renew_moodle_session(settings: Settings) -> str:
     """Reuse the owner's saved Microsoft sign-in to open the Moodle dashboard."""
     profile_dir = Path(settings.moodle_sso_profile_dir or "data/moodle_sso_profile").expanduser()
-    if not (profile_dir / "Default").is_dir():
+    return await open_moodle_profile(
+        settings.moodle_base_url, profile_dir, timeout_seconds=settings.request_timeout_seconds,
+    )
+
+
+async def open_moodle_profile(
+    base_url: str, profile_dir: Path, *, interactive: bool = False, timeout_seconds: float = 25
+) -> str:
+    """Open Moodle using a dedicated Chromium profile."""
+    if not interactive and not (profile_dir / "Default").is_dir():
         raise LMSAuthError("Saved Microsoft SSO profile is missing")
 
     try:
@@ -454,14 +463,13 @@ async def renew_moodle_session(settings: Settings) -> str:
     except ImportError as exc:
         raise LMSAuthError("Install the project's optional sso dependencies") from exc
 
-    base_url = settings.moodle_base_url
     dashboard_url = f"{base_url}/my/"
-    moodle_host = urlparse(base_url).hostname
-    timeout = int(settings.request_timeout_seconds * 1_000)
+    expected = urlparse(base_url)
+    timeout = int(timeout_seconds * 1_000)
 
     async with async_playwright() as playwright:
         context = await playwright.chromium.launch_persistent_context(
-            str(profile_dir.resolve()), headless=True, channel="chromium"
+            str(profile_dir.resolve()), headless=not interactive, channel="chromium"
         )
         try:
             page = context.pages[0] if context.pages else await context.new_page()
@@ -471,18 +479,18 @@ async def renew_moodle_session(settings: Settings) -> str:
                 pass
 
             oidc_started = False
-            deadline = asyncio.get_running_loop().time() + 45
+            deadline = asyncio.get_running_loop().time() + (600 if interactive else 45)
             while asyncio.get_running_loop().time() < deadline:
                 try:
                     current_url = page.url
-                    current_path = urlparse(current_url).path
-                    if urlparse(current_url).hostname == moodle_host:
+                    current = urlparse(current_url)
+                    if (current.scheme, current.netloc) == (expected.scheme, expected.netloc):
                         html = await page.content()
                         if not is_login_page(html, current_url, base_url) and extract_sesskey(html):
                             for cookie in await context.cookies(dashboard_url):
                                 if cookie["name"] == "MoodleSession" and cookie["value"]:
                                     return cookie["value"]
-                        elif not oidc_started and "/login/" in current_path:
+                        elif not interactive and not oidc_started and "/login/" in current.path:
                             oidc_started = True
                             await page.goto(
                                 f"{base_url}/auth/oidc/?source=loginpage",

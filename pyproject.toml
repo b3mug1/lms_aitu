@@ -29,6 +29,10 @@ dev = [
 sso = [
     "playwright>=1.49.0",
 ]
+device-api = [
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+]
 
 [project.scripts]
 moodle-notifier = "app.main:run"

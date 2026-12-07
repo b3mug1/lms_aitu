@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.fernet import Fernet
@@ -35,6 +36,7 @@ class Settings(BaseSettings):
     moodle_session_cookie: SecretStr | None = None
     moodle_cookie_encryption_key: SecretStr | None = None
     moodle_sso_profile_dir: str | None = None
+    moodle_device_api_url: str | None = None
 
     # Scheduler & Notifications
     poll_interval_seconds: int = Field(default=300, ge=30)
@@ -53,6 +55,17 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     request_timeout_seconds: float = Field(default=25.0, ge=1.0)
     ssl_verify: bool = True
+
+    @field_validator("moodle_device_api_url", mode="before")
+    @classmethod
+    def validate_device_api_url(cls, value: str | None) -> str | None:
+        if not value or not value.strip():
+            return None
+        url = value.strip().rstrip("/")
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.query or parts.fragment:
+            raise ValueError("MOODLE_DEVICE_API_URL must be a public HTTPS URL")
+        return url
 
     @field_validator("moodle_base_url")
     @classmethod
