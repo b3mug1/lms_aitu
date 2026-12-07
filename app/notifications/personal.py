@@ -132,6 +132,13 @@ async def sync_personal_accounts(
                 reminded = set(json.loads(state.reminders_json))
                 messages: list[str] = []
 
+                for assignment_id in snapshot.unavailable_assignment_ids:
+                    previous_assignments.pop(assignment_id, None)
+                    reminded = {
+                        key for key in reminded
+                        if not key.startswith(f"{assignment_id}:")
+                    }
+
                 for grade in snapshot.grades:
                     if is_attendance_grade(grade):
                         continue

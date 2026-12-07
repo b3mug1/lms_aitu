@@ -83,6 +83,7 @@ class LMSSnapshot(BaseModel):
     user_fullname: str = ""
     courses: list[CourseDTO] = Field(default_factory=list)
     assignments: list[AssignmentDTO] = Field(default_factory=list)
+    unavailable_assignment_ids: set[str] = Field(default_factory=set)
     grades: list[GradeDTO] = Field(default_factory=list)
     # Only courses whose file listings were fetched successfully are included.
     course_files: dict[int, list[CourseFileDTO]] = Field(default_factory=dict)

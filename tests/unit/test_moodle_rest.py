@@ -52,6 +52,10 @@ async def test_moodle_rest_fetches_courses_assignments_quizzes_and_grades() -> N
                 "modules": [
                     {"id": 711, "name": "Slides.pptx", "modname": "resource", "url": "/file"},
                     {
+                        "id": 903, "name": "Group 2 task", "modname": "assign", "url": "/assign",
+                        "uservisible": False,
+                    },
+                    {
                         "id": 712, "name": "Hidden", "modname": "resource", "url": "/hidden",
                         "uservisible": False,
                     },
@@ -71,6 +75,14 @@ async def test_moodle_rest_fetches_courses_assignments_quizzes_and_grades() -> N
                                     "cmid": 901,
                                     "name": "Lab 1",
                                     "intro": "<p>Solve <b>3</b> tasks</p>",
+                                    "duedate": due_assign,
+                                    "allowsubmissionsfromdate": 0,
+                                },
+                                {
+                                    "id": 502,
+                                    "cmid": 903,
+                                    "name": "Group 2 task",
+                                    "intro": "Restricted to another group",
                                     "duedate": due_assign,
                                     "allowsubmissionsfromdate": 0,
                                 }
@@ -184,6 +196,7 @@ async def test_moodle_rest_fetches_courses_assignments_quizzes_and_grades() -> N
 
     by_id = {a.id: a for a in snapshot.assignments}
     assert set(by_id.keys()) == {"assign:901", "quiz:902"}
+    assert "assign:903" in snapshot.unavailable_assignment_ids
     assert by_id["assign:901"].submitted is True
     assert by_id["assign:901"].description == "Solve 3 tasks"
     assert by_id["quiz:902"].title == "Week 4 Quiz"

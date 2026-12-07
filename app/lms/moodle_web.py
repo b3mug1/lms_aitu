@@ -140,6 +140,7 @@ def parse_course_activities_html(
     course: CourseDTO,
     base_url: str,
     local_tz: ZoneInfo,
+    unavailable_ids: set[str] | None = None,
 ) -> list[AssignmentDTO]:
     """Parse assignment/quiz activities and optional Moodle 4.x due dates from course page HTML."""
     soup = BeautifulSoup(html, "html.parser")
@@ -165,6 +166,15 @@ def parse_course_activities_html(
             attrs={"data-activityname": True}
         )
         if container:
+            availability = container.select_one(
+                ".activity-availability.availabilityinfo, [data-region='availabilityinfo']"
+            )
+            if availability is not None:
+                availability_text = clean_html_text(str(availability), max_length=500).casefold()
+                if "not available" in availability_text or "недоступ" in availability_text:
+                    if unavailable_ids is not None:
+                        unavailable_ids.add(key)
+                    continue
             dates_block = container.select_one(".activity-dates, [data-region='activity-dates']")
             if isinstance(dates_block, Tag):
                 due_at = _extract_due_from_dates_container(dates_block, local_tz)
@@ -693,11 +703,13 @@ class MoodleWebClient:
 
         courses = sorted(course_map.values(), key=lambda c: c.name.lower())
         course_files: dict[int, list[CourseFileDTO]] = {}
+        unavailable_assignment_ids: set[str] = set()
         grades = await self._scrape_courses_and_grades(
             courses=courses,
             assignments_by_id=assignments_by_id,
             now=now,
             course_files=course_files,
+            unavailable_assignment_ids=unavailable_assignment_ids,
         )
 
         return LMSSnapshot(
@@ -706,7 +718,11 @@ class MoodleWebClient:
             user_fullname=user_fullname,
             courses=courses,
             assignments=list(assignments_by_id.values()),
-            grades=grades,
+            unavailable_assignment_ids=unavailable_assignment_ids,
+            grades=[
+                grade for grade in grades
+                if grade.assignment_id not in unavailable_assignment_ids
+            ],
             course_files=course_files,
         )
 
@@ -765,6 +781,7 @@ class MoodleWebClient:
         assignments_by_id: dict[str, AssignmentDTO],
         now: datetime,
         course_files: dict[int, list[CourseFileDTO]],
+        unavailable_assignment_ids: set[str],
     ) -> list[GradeDTO]:
         if not courses:
             return []
@@ -788,6 +805,7 @@ class MoodleWebClient:
                         course,
                         self._base_url,
                         self._settings.tz_info,
+                        unavailable_ids=unavailable_assignment_ids,
                     )
                     for item in activities:
                         existing = assignments_by_id.get(item.id)
@@ -823,11 +841,14 @@ class MoodleWebClient:
         for items in per_course:
             all_grades.extend(items)
 
+        for assignment_id in unavailable_assignment_ids:
+            assignments_by_id.pop(assignment_id, None)
+
         # Deduplicate detail candidates and fetch /mod/assign/view.php?id=... for due date & submission status
         seen_ids: set[str] = set()
         unique_candidates: list[AssignmentDTO] = []
         for item in detail_candidates:
-            if item.id not in seen_ids:
+            if item.id not in unavailable_assignment_ids and item.id not in seen_ids:
                 seen_ids.add(item.id)
                 unique_candidates.append(item)
 

@@ -211,6 +211,7 @@ class SyncService:
             await repo.upsert_courses(snapshot.courses, now)
             if snapshot.courses:
                 await repo.prune_courses({course.id for course in snapshot.courses})
+            await repo.prune_unavailable_assignments(snapshot.unavailable_assignment_ids)
             existing_assignments = await repo.get_assignments_map()
             existing_grades = await repo.get_grades_map()
 

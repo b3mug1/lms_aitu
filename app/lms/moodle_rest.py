@@ -209,14 +209,20 @@ class MoodleRestClient:
             now=now,
         )
 
-        grades, course_files = await asyncio.gather(
+        grades, course_contents = await asyncio.gather(
             self._fetch_grades(
                 userid=userid,
                 courses=list(course_map.values()),
                 assign_instance_to_key=assign_instance_to_key,
             ),
-            self._fetch_course_files(list(course_map.values())),
+            self._fetch_course_contents(list(course_map.values())),
         )
+        course_files, unavailable_assignment_ids = course_contents
+        assignments_by_id = {
+            item_id: item
+            for item_id, item in assignments_by_id.items()
+            if item_id not in unavailable_assignment_ids
+        }
 
         return LMSSnapshot(
             fetched_at=now,
@@ -224,26 +230,29 @@ class MoodleRestClient:
             user_fullname=user_fullname,
             courses=sorted(course_map.values(), key=lambda c: c.name.lower()),
             assignments=list(assignments_by_id.values()),
-            grades=grades,
+            unavailable_assignment_ids=unavailable_assignment_ids,
+            grades=[
+                grade for grade in grades
+                if grade.assignment_id not in unavailable_assignment_ids
+            ],
             course_files=course_files,
         )
 
-    async def _fetch_course_files(
+    async def _fetch_course_contents(
         self, courses: list[CourseDTO]
-    ) -> dict[int, list[CourseFileDTO]]:
+    ) -> tuple[dict[int, list[CourseFileDTO]], set[str]]:
         semaphore = asyncio.Semaphore(5)
 
-        async def fetch(course: CourseDTO) -> tuple[int, list[CourseFileDTO]] | None:
+        async def fetch(
+            course: CourseDTO,
+        ) -> tuple[int, list[CourseFileDTO], set[str]] | None:
             try:
                 async with semaphore:
                     sections = await self._call_ws(
                         "core_course_get_contents",
                         {
                             "courseid": course.id,
-                            "options": [
-                                {"name": "modname", "value": "resource"},
-                                {"name": "excludecontents", "value": "1"},
-                            ],
+                            "options": [{"name": "excludecontents", "value": "1"}],
                         },
                     )
             except LMSError as exc:
@@ -253,15 +262,23 @@ class MoodleRestClient:
                 return None
 
             files: list[CourseFileDTO] = []
+            unavailable: set[str] = set()
             for section in sections:
-                if not section.get("uservisible", True) or not section.get("visible", 1):
-                    continue
+                section_visible = section.get("uservisible", True) is not False and bool(section.get("visible", 1))
                 name = clean_html_text(section.get("name"), max_length=200)
                 for module in section.get("modules", []):
-                    if module.get("modname") != "resource" or not module.get("url"):
+                    modname = str(module.get("modname") or "")
+                    module_visible = (
+                        section_visible
+                        and module.get("uservisible", True) is not False
+                        and bool(module.get("visible", 1))
+                    )
+                    if not module_visible and modname in ("assign", "quiz", "workshop", "lesson"):
+                        unavailable.add(f"{modname}:{module['id']}")
+                    if modname != "resource" or not module.get("url"):
                         continue
                     visibility_flags = ("uservisible", "visible", "visibleoncoursepage")
-                    if not all(module.get(flag, True) for flag in visibility_flags):
+                    if not module_visible or not all(module.get(flag, True) for flag in visibility_flags):
                         continue
                     file_id = int(module["id"])
                     files.append(
@@ -272,10 +289,13 @@ class MoodleRestClient:
                             url=f"{self._base_url}/mod/resource/view.php?id={file_id}",
                         )
                     )
-            return course.id, files
+            return course.id, files, unavailable
 
         results = await asyncio.gather(*(fetch(course) for course in courses))
-        return dict(result for result in results if result is not None)
+        successful = [result for result in results if result is not None]
+        course_files = {course_id: files for course_id, files, _ in successful}
+        unavailable = set().union(*(items for _, _, items in successful)) if successful else set()
+        return course_files, unavailable
 
     async def _fetch_courses(self, userid: int) -> list[CourseDTO]:
         try:

@@ -118,6 +118,22 @@ class LMSRepository:
         )
         return len(stale_ids)
 
+    async def prune_unavailable_assignments(self, assignment_ids: set[str]) -> None:
+        """Remove assignments the current Moodle user cannot access."""
+        if not assignment_ids:
+            return
+        await self._session.execute(
+            delete(SentDeadlineReminderModel).where(
+                SentDeadlineReminderModel.assignment_id.in_(assignment_ids)
+            )
+        )
+        await self._session.execute(
+            delete(GradeModel).where(GradeModel.assignment_id.in_(assignment_ids))
+        )
+        await self._session.execute(
+            delete(AssignmentModel).where(AssignmentModel.id.in_(assignment_ids))
+        )
+
     async def save_assignment(
         self, dto: AssignmentDTO, existing: AssignmentModel | None, now: datetime
     ) -> AssignmentModel:

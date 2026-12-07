@@ -42,6 +42,34 @@ def test_parse_course_activities_html_strips_accesshide_and_parses_russian_date(
     assert items[0].due_at == datetime(2026, 11, 15, 18, 59, tzinfo=timezone.utc)
 
 
+def test_parse_course_activities_skips_group_restricted_assignment() -> None:
+    html = """
+    <ul>
+      <li class="activity modtype_assign" data-activityname="Group 1 task">
+        <a href="/mod/assign/view.php?id=321">Group 1 task</a>
+      </li>
+      <li class="activity modtype_assign" data-activityname="Group 2 task">
+        <a href="/mod/assign/view.php?id=322">Group 2 task</a>
+        <div class="activity-availability availabilityinfo" data-region="availabilityinfo">
+          <div class="availabilityinfo"><i class="icon fa-lock"></i>
+            Not available unless: You belong to <strong>SE-2402</strong>
+          </div>
+        </div>
+      </li>
+    </ul>
+    """
+    unavailable: set[str] = set()
+    items = parse_course_activities_html(
+        html,
+        CourseDTO(id=12, name="Databases"),
+        "https://lms.example.edu",
+        ALMATY_TZ,
+        unavailable_ids=unavailable,
+    )
+    assert [item.id for item in items] == ["assign:321"]
+    assert unavailable == {"assign:322"}
+
+
 def test_parse_assign_detail_html_english_and_russian() -> None:
     html = """
     <div id="intro"><p>Upload PDF report.</p></div>
