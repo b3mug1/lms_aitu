@@ -78,13 +78,16 @@ MENU_CHECK = "Проверить Moodle"
 MENU_STATUS = "Состояние"
 MENU_HELP = "Помощь"
 MENU_CONNECT = "Подключить Moodle"
+MENU_CONNECT_DEVICE = "Подключить расширение"
+MENU_DISCONNECT = "Отключить Moodle"
 
 MAIN_MENU = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text=MENU_DEADLINES), KeyboardButton(text=MENU_COURSES)],
         [KeyboardButton(text=MENU_GRADES), KeyboardButton(text=MENU_SCHOLARSHIP)],
         [KeyboardButton(text=MENU_CHECK), KeyboardButton(text=MENU_STATUS)],
-        [KeyboardButton(text=MENU_HELP)],
+        [KeyboardButton(text=MENU_CONNECT), KeyboardButton(text=MENU_CONNECT_DEVICE)],
+        [KeyboardButton(text=MENU_DISCONNECT), KeyboardButton(text=MENU_HELP)],
     ],
     resize_keyboard=True,
     input_field_placeholder="Выберите действие",
@@ -104,11 +107,7 @@ def _invalidate_user_snapshot(database_url: str, user_id: int) -> None:
         if key[0] == database_url and key[1] == user_id:
             _snapshot_cache.pop(key, None)
 
-CONNECT_MENU = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text=MENU_CONNECT)], [KeyboardButton(text=MENU_HELP)]],
-    resize_keyboard=True,
-    input_field_placeholder="Подключите свой Moodle",
-)
+CONNECT_MENU = MAIN_MENU
 
 
 async def _reply_chunked(
@@ -455,6 +454,7 @@ def create_bot_router(
         await _reply_chunked(message, "\n".join(lines), reply_markup=MAIN_MENU)
 
     @router.message(Command("connect_device"))
+    @router.message(F.text == MENU_CONNECT_DEVICE)
     async def cmd_connect_device(message: Message) -> None:
         if message.chat.type != "private" or message.from_user is None:
             await message.answer("Откройте личный чат с ботом и отправьте /connect_device.")
@@ -463,7 +463,7 @@ def create_bot_router(
             await message.answer("Эта команда предназначена для личных аккаунтов пользователей.")
             return
         if not settings.moodle_device_api_url or not settings.moodle_cookie_encryption_key:
-            await message.answer("Автоподключение Mac пока не настроено на сервере.")
+            await message.answer("Автоподключение расширения пока не настроено на сервере.")
             return
         code = await create_pairing_code(session_factory, message.from_user.id)
         await message.answer(
@@ -472,6 +472,7 @@ def create_bot_router(
         )
 
     @router.message(Command("disconnect"))
+    @router.message(F.text == MENU_DISCONNECT)
     async def cmd_disconnect(message: Message) -> None:
         if message.chat.type != "private" or message.from_user is None:
             await message.answer("Отключить личный аккаунт можно только в личном чате с ботом.")
