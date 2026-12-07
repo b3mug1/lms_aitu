@@ -158,7 +158,8 @@ If interactive sign-in is required again, run `.venv/bin/python -m app.moodle_ma
 Use `/disconnect` to revoke the device and remove your bot session. Use the client's `uninstall`
 command to stop background updates locally.
 
-For a Finder setup, build and share the ZIP containing `Moodle Notifier.app`.
+For a Finder setup, download the DMG from GitHub Releases, open it, and drag `Moodle Notifier.app`
+to Applications. The ZIP is also available for users who prefer to extract the app directly.
 The bundle supports macOS 14 or newer on Apple Silicon and Intel. Its first launch downloads
 Python and Chromium. The user signs in through the browser, enters the Telegram code in a dialog,
 and the app installs the launch agent after pairing.
@@ -168,6 +169,7 @@ uv build --wheel --out-dir dist/moodle-mac-client
 python scripts/build_macos_gui.py dist/moodle-mac-client/moodle_tg_notifier-0.1.0-py3-none-any.whl dist/moodle-mac-client/Moodle-Notifier-macOS.zip
 ```
 
+After adding the ZIP to a tagged GitHub release, run the `Publish macOS disk image` workflow for that tag.
 This bundle targets the deployed `moodle-api.b3mug1.dev` endpoint. The ZIP is unsigned. For general
 distribution, sign and notarize the application on macOS using a Developer ID.
 

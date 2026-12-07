@@ -1,0 +1,57 @@
+name: Publish macOS disk image
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release with a Moodle-Notifier-macOS.zip asset
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: macos-15
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - name: Build, verify, and upload the disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          work="$(mktemp -d)"
+          cd "$work"
+          dmg=Moodle-Notifier-macOS.dmg
+          zip=Moodle-Notifier-macOS.zip
+          mkdir staging mount
+
+          checksum="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | select(.name == "Moodle-Notifier-macOS.zip") | .digest')"
+          [[ "$checksum" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release download "$RELEASE_TAG" --pattern "$zip"
+          printf '%s  %s\n' "${checksum#sha256:}" "$zip" | shasum -a 256 -c -
+
+          ditto -x -k "$zip" staging
+          ln -s /Applications staging/Applications
+          hdiutil create -volname "Moodle Notifier" -srcfolder staging -fs HFS+ -format UDZO -ov "$dmg"
+          hdiutil verify "$dmg"
+
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$work/mount"
+          trap 'hdiutil detach "$work/mount"' EXIT
+          app="mount/Moodle Notifier.app/Contents"
+          test -x "$app/MacOS/MoodleNotifier"
+          test -x "$app/Resources/uv-arm64"
+          test -x "$app/Resources/uv-x86_64"
+          test "$(readlink mount/Applications)" = /Applications
+          plutil -lint "$app/Info.plist"
+          bash -n "$app/MacOS/MoodleNotifier"
+          diff -rq "staging/Moodle Notifier.app" "mount/Moodle Notifier.app"
+          hdiutil detach "$work/mount"
+          trap - EXIT
+
+          gh release upload "$RELEASE_TAG" "$dmg"
