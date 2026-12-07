@@ -233,7 +233,7 @@ export class SyncCoordinator {
             ...createDefaultSyncState(),
             status: "needs_moodle_login",
             lastCheckedAt: checkedAt,
-            errorMessage: "Сначала войдите в свой аккаунт Moodle в Chrome, затем повторите привязку.",
+            errorMessage: "Сначала войдите в свой аккаунт Moodle в этом браузере, затем повторите привязку.",
           },
         };
         await this.storage.setLocal(next);
@@ -357,7 +357,7 @@ export class SyncCoordinator {
             nextRetryAt: null,
             errorCode: null,
             errorMessage:
-              "Cookie MoodleSession не найдена. Войдите в Moodle в Chrome — сессия обновится автоматически.",
+              "Cookie MoodleSession не найдена. Войдите в Moodle в этом браузере — сессия обновится автоматически.",
             activeMoodleUserId: null,
           },
         };

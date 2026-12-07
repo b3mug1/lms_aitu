@@ -154,7 +154,7 @@ function renderPrecheck(result: MoodleLoginCheckResult | null): void {
   }
   moodlePrecheck.classList.add("precheck-warn");
   moodlePrecheck.textContent =
-    result.reason ?? "Войдите в Moodle в Chrome перед отправкой кода.";
+    result.reason ?? "Войдите в Moodle в этом браузере перед отправкой кода.";
 }
 
 function render(snapshot: ExtensionSnapshot): void {
