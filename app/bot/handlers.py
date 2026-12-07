@@ -60,6 +60,7 @@ from app.storage.repository import LMSRepository
 BOT_COMMANDS = [
     BotCommand(command="start", description="Открыть главное меню"),
     BotCommand(command="connect", description="Подключить или обновить Moodle"),
+    BotCommand(command="connect_device", description="Подключить расширение Moodle"),
     BotCommand(command="check", description="Обновить данные Moodle"),
     BotCommand(command="courses", description="Предметы и задания"),
     BotCommand(command="grades", description="Последние оценки"),
@@ -455,10 +456,10 @@ def create_bot_router(
             lines.append("Не удалось удалить исходное сообщение с cookie; удалите его вручную.")
         await _reply_chunked(message, "\n".join(lines), reply_markup=MAIN_MENU)
 
-    @router.message(Command("pair_mac"))
-    async def cmd_pair_mac(message: Message) -> None:
+    @router.message(Command("connect_device"))
+    async def cmd_connect_device(message: Message) -> None:
         if message.chat.type != "private" or message.from_user is None:
-            await message.answer("Откройте личный чат с ботом и отправьте /pair_mac.")
+            await message.answer("Откройте личный чат с ботом и отправьте /connect_device.")
             return
         if message.chat.id == settings.telegram_chat_id:
             await message.answer("Эта команда предназначена для личных аккаунтов пользователей.")
@@ -468,7 +469,7 @@ def create_bot_router(
             return
         code = await create_pairing_code(session_factory, message.from_user.id)
         await message.answer(
-            "Вставьте этот одноразовый код в программу на своём Mac. Код действует 15 минут.\n"
+            "Введите этот одноразовый код в расширении Moodle. Код действует 15 минут.\n"
             f"<code>{escape(code)}</code>"
         )
 
