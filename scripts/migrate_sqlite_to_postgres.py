@@ -6,11 +6,11 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.core.database import Base
+from app.core.database import init_db
 from app.storage.models import (
     AssignmentModel,
     CourseModel,
@@ -42,8 +42,18 @@ async def migrate(source: Path, target_url: str) -> dict[str, int]:
     try:
         rows_by_table: dict[str, list[dict]] = {}
         async with source_engine.connect() as connection:
+            sync_state_columns = await connection.run_sync(
+                lambda conn: {
+                    column["name"] for column in inspect(conn).get_columns("sync_state")
+                }
+            )
             for table in TABLES:
-                result = await connection.execute(select(table))
+                columns = table.c
+                if table is SyncStateModel.__table__ and "course_files_json" not in sync_state_columns:
+                    statement = select(*(column for column in columns if column.name != "course_files_json"))
+                else:
+                    statement = select(table)
+                result = await connection.execute(statement)
                 rows_by_table[table.name] = [
                     {
                         key: as_utc(value) if isinstance(value, datetime) else value
@@ -52,8 +62,8 @@ async def migrate(source: Path, target_url: str) -> dict[str, int]:
                     for row in result.mappings()
                 ]
 
+        await init_db(target_engine)
         async with target_engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
             for table in TABLES:
                 count = await connection.scalar(select(func.count()).select_from(table))
                 if count:

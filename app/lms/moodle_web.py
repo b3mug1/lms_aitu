@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.lms.base import (
     AssignmentDTO,
     CourseDTO,
+    CourseFileDTO,
     GradeDTO,
     LMSAuthError,
     LMSConnectionError,
@@ -181,6 +182,78 @@ def parse_course_activities_html(
             )
 
     return list(found.values())
+
+
+def parse_course_files_html(
+    html: str, course_id: int, base_url: str, page_url: str, section_name: str = ""
+) -> tuple[list[CourseFileDTO], dict[str, str]]:
+    """Read File resources and links to sections displayed on separate pages."""
+    soup = BeautifulSoup(html, "html.parser")
+    content = soup.select_one(".course-content") or soup
+    base = urlparse(base_url)
+    prefix = base.path.rstrip("/")
+    files: dict[int, CourseFileDTO] = {}
+    for link in content.find_all("a", href=True):
+        url = urlparse(urljoin(page_url, str(link["href"])))
+        if (url.scheme, url.netloc, url.path) != (
+            base.scheme, base.netloc, f"{prefix}/mod/resource/view.php"
+        ):
+            continue
+        _, cmid = extract_mod_and_cmid(url.geturl())
+        if not cmid or not cmid.isascii() or not cmid.isdecimal():
+            continue
+        if link.find_parent(class_=["dimmed", "dimmed_text", "stealth"]) or (
+            set(link.get("class", [])) & {"dimmed", "dimmed_text", "stealth"}
+        ):
+            continue
+        section = link.find_parent(class_=["section", "course-section"])
+        title = link.select_one(".instancename") or link
+        for badge in title.select(".accesshide, .visually-hidden, .sr-only"):
+            badge.decompose()
+        title_text = clean_html_text(str(title), max_length=200)
+        if not title_text:
+            continue
+        name = section_name
+        if section is not None:
+            if "hidden" in section.get("class", []):
+                continue
+            heading = section.select_one(".sectionname, [data-for='section_title']")
+            name = str(section.get("data-sectionname") or "") or (
+                clean_html_text(str(heading), max_length=200) if heading else section_name
+            )
+        file_id = int(cmid)
+        files.setdefault(
+            file_id,
+            CourseFileDTO(
+                id=file_id,
+                title=title_text,
+                section_name=name,
+                url=f"{base_url}/mod/resource/view.php?id={file_id}",
+            ),
+        )
+
+    sections: dict[str, str] = {}
+    section_links = ".sectionname a[href], .section-summary a[href], a[data-for='section_title'][href]"
+    for link in content.select(section_links):
+        url = urlparse(urljoin(page_url, str(link["href"])))
+        if (url.scheme, url.netloc) != (base.scheme, base.netloc):
+            continue
+        params = parse_qs(url.query)
+        if url.path == f"{prefix}/course/section.php":
+            section_id = params.get("id", [""])[0]
+            if not section_id.isascii() or not section_id.isdecimal():
+                continue
+            path = f"/course/section.php?id={section_id}"
+        elif url.path == f"{prefix}/course/view.php" and params.get("id") == [str(course_id)]:
+            number = params.get("section", [""])[0]
+            if not number.isascii() or not number.isdecimal():
+                continue
+            path = f"/course/view.php?id={course_id}&section={number}"
+        else:
+            continue
+        name = clean_html_text(str(link), max_length=200)
+        sections.setdefault(path, name)
+    return list(files.values()), sections
 
 
 def parse_assign_detail_html(
@@ -582,10 +655,12 @@ class MoodleWebClient:
             )
 
         courses = sorted(course_map.values(), key=lambda c: c.name.lower())
+        course_files: dict[int, list[CourseFileDTO]] = {}
         grades = await self._scrape_courses_and_grades(
             courses=courses,
             assignments_by_id=assignments_by_id,
             now=now,
+            course_files=course_files,
         )
 
         return LMSSnapshot(
@@ -595,6 +670,7 @@ class MoodleWebClient:
             courses=courses,
             assignments=list(assignments_by_id.values()),
             grades=grades,
+            course_files=course_files,
         )
 
     async def _populate_ajax_calendar_events(
@@ -651,6 +727,7 @@ class MoodleWebClient:
         courses: list[CourseDTO],
         assignments_by_id: dict[str, AssignmentDTO],
         now: datetime,
+        course_files: dict[int, list[CourseFileDTO]],
     ) -> list[GradeDTO]:
         if not courses:
             return []
@@ -666,6 +743,9 @@ class MoodleWebClient:
                 if course_resp.status_code == 200 and not is_login_page(
                     course_resp.text, str(course_resp.url), self._base_url
                 ):
+                    files = await self._scrape_course_files(course, course_resp)
+                    if files is not None:
+                        course_files[course.id] = files
                     activities = parse_course_activities_html(
                         course_resp.text,
                         course,
@@ -735,3 +815,25 @@ class MoodleWebClient:
 
         await asyncio.gather(*(_enrich_activity(item) for item in unique_candidates))
         return all_grades
+
+    async def _scrape_course_files(
+        self, course: CourseDTO, response: httpx.Response
+    ) -> list[CourseFileDTO] | None:
+        files, section_pages = parse_course_files_html(
+            response.text, course.id, self._base_url, str(response.url)
+        )
+        files_by_id = {item.id: item for item in files}
+        for path, name in section_pages.items():
+            try:
+                section = await self._get(path)
+            except LMSConnectionError:
+                logger.warning("Could not fetch Moodle section for course %d", course.id)
+                return None
+            if section.status_code != 200 or self._requires_login(section):
+                return None
+            items, _ = parse_course_files_html(
+                section.text, course.id, self._base_url, str(section.url), name
+            )
+            for item in items:
+                files_by_id.setdefault(item.id, item)
+        return list(files_by_id.values())

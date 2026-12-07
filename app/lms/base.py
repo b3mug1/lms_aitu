@@ -46,6 +46,15 @@ class AssignmentDTO(BaseModel):
     submitted: bool = False
 
 
+class CourseFileDTO(BaseModel):
+    """A visible Moodle File resource in a course section."""
+
+    id: int  # Moodle course module ID
+    title: str
+    url: str
+    section_name: str = ""
+
+
 class GradeDTO(BaseModel):
     """Normalized Moodle gradebook item representation."""
 
@@ -73,6 +82,8 @@ class LMSSnapshot(BaseModel):
     courses: list[CourseDTO] = Field(default_factory=list)
     assignments: list[AssignmentDTO] = Field(default_factory=list)
     grades: list[GradeDTO] = Field(default_factory=list)
+    # Only courses whose file listings were fetched successfully are included.
+    course_files: dict[int, list[CourseFileDTO]] = Field(default_factory=dict)
 
 
 class LMSClient(Protocol):
@@ -84,7 +95,7 @@ class LMSClient(Protocol):
         ...
 
     async def fetch_snapshot(self) -> LMSSnapshot:
-        """Fetch current courses, assignments/deadlines, and grades."""
+        """Fetch current courses, assignments/deadlines, grades, and files."""
         ...
 
     async def close(self) -> None:

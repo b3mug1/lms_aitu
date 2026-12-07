@@ -125,6 +125,7 @@ class SyncStateModel(Base):
     error_alert_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     session_cookie: Mapped[str | None] = mapped_column(Text, nullable=True)
     env_cookie_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    course_files_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
 
 
 class MoodleUserAccountModel(Base):
@@ -150,4 +151,5 @@ class PersonalSyncStateModel(Base):
     assignments_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     reminders_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     pending_messages_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    course_files_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     last_checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.lms.base import (
     AssignmentDTO,
     CourseDTO,
+    CourseFileDTO,
     GradeDTO,
     LMSAuthError,
     LMSConnectionError,
@@ -208,10 +209,13 @@ class MoodleRestClient:
             now=now,
         )
 
-        grades = await self._fetch_grades(
-            userid=userid,
-            courses=list(course_map.values()),
-            assign_instance_to_key=assign_instance_to_key,
+        grades, course_files = await asyncio.gather(
+            self._fetch_grades(
+                userid=userid,
+                courses=list(course_map.values()),
+                assign_instance_to_key=assign_instance_to_key,
+            ),
+            self._fetch_course_files(list(course_map.values())),
         )
 
         return LMSSnapshot(
@@ -221,7 +225,57 @@ class MoodleRestClient:
             courses=sorted(course_map.values(), key=lambda c: c.name.lower()),
             assignments=list(assignments_by_id.values()),
             grades=grades,
+            course_files=course_files,
         )
+
+    async def _fetch_course_files(
+        self, courses: list[CourseDTO]
+    ) -> dict[int, list[CourseFileDTO]]:
+        semaphore = asyncio.Semaphore(5)
+
+        async def fetch(course: CourseDTO) -> tuple[int, list[CourseFileDTO]] | None:
+            try:
+                async with semaphore:
+                    sections = await self._call_ws(
+                        "core_course_get_contents",
+                        {
+                            "courseid": course.id,
+                            "options": [
+                                {"name": "modname", "value": "resource"},
+                                {"name": "excludecontents", "value": "1"},
+                            ],
+                        },
+                    )
+            except LMSError as exc:
+                logger.debug("Could not fetch files for course %d (%s)", course.id, type(exc).__name__)
+                return None
+            if not isinstance(sections, list):
+                return None
+
+            files: list[CourseFileDTO] = []
+            for section in sections:
+                if not section.get("uservisible", True) or not section.get("visible", 1):
+                    continue
+                name = clean_html_text(section.get("name"), max_length=200)
+                for module in section.get("modules", []):
+                    if module.get("modname") != "resource" or not module.get("url"):
+                        continue
+                    visibility_flags = ("uservisible", "visible", "visibleoncoursepage")
+                    if not all(module.get(flag, True) for flag in visibility_flags):
+                        continue
+                    file_id = int(module["id"])
+                    files.append(
+                        CourseFileDTO(
+                            id=file_id,
+                            title=clean_html_text(module.get("name"), max_length=200),
+                            section_name=name,
+                            url=f"{self._base_url}/mod/resource/view.php?id={file_id}",
+                        )
+                    )
+            return course.id, files
+
+        results = await asyncio.gather(*(fetch(course) for course in courses))
+        return dict(result for result in results if result is not None)
 
     async def _fetch_courses(self, userid: int) -> list[CourseDTO]:
         try:
