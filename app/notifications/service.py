@@ -209,6 +209,8 @@ class SyncService:
             should_notify_changes = (not is_bootstrap) or self._settings.notify_on_first_run
 
             await repo.upsert_courses(snapshot.courses, now)
+            if snapshot.courses:
+                await repo.prune_courses({course.id for course in snapshot.courses})
             existing_assignments = await repo.get_assignments_map()
             existing_grades = await repo.get_grades_map()
 

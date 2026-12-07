@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.lms.base import AssignmentDTO, CourseDTO, GradeDTO
@@ -87,6 +87,36 @@ class LMSRepository:
                 model.short_name = dto.short_name
                 model.url = dto.url
                 model.updated_at = now
+
+    async def prune_courses(self, current_course_ids: set[int]) -> int:
+        """Remove obsolete course rows and their assignments, grades, and reminders."""
+        if not current_course_ids:
+            return 0
+        existing = set(
+            (await self._session.scalars(select(CourseModel.id))).all()
+        )
+        stale_ids = existing - current_course_ids
+        if not stale_ids:
+            return 0
+
+        stale_assignment_ids = select(AssignmentModel.id).where(
+            AssignmentModel.course_id.in_(stale_ids)
+        )
+        await self._session.execute(
+            delete(SentDeadlineReminderModel).where(
+                SentDeadlineReminderModel.assignment_id.in_(stale_assignment_ids)
+            )
+        )
+        await self._session.execute(
+            delete(AssignmentModel).where(AssignmentModel.course_id.in_(stale_ids))
+        )
+        await self._session.execute(
+            delete(GradeModel).where(GradeModel.course_id.in_(stale_ids))
+        )
+        await self._session.execute(
+            delete(CourseModel).where(CourseModel.id.in_(stale_ids))
+        )
+        return len(stale_ids)
 
     async def save_assignment(
         self, dto: AssignmentDTO, existing: AssignmentModel | None, now: datetime
