@@ -125,7 +125,7 @@ The bot supports multiple users in private chats. Each user connects their own M
 grade, and deadline requests to that Telegram user. `/disconnect` deletes the stored account.
 The bot keeps personal sessions active and saves cookie rotations sent by Moodle. If Moodle ends a personal session, its user can reconnect with `/connect`.
 
-### Personal automatic sign-in on macOS
+### Personal device API
 
 On the bot server, use the same environment and persistent database for the bot and the device API.
 Set `MOODLE_DEVICE_API_URL` to the public HTTPS origin (or a dedicated path prefix) that routes to the device API.
@@ -140,38 +140,8 @@ Run the API as a separate service behind your existing HTTPS reverse proxy and r
 after setting the environment. Forward only `POST /v1/pair` and `POST /v1/session` to the API, stripping the
 public prefix if used. Configure a small request body limit and rate limiting at the proxy.
 
-On the Mac, from a clean copy of the project with Python 3.12 or newer:
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install ".[sso]"
-.venv/bin/python -m playwright install chromium
-.venv/bin/python -m app.moodle_mac pair --api https://your-bot.example.com --moodle https://lms.astanait.edu.kz
-.venv/bin/python -m app.moodle_mac install
-```
-
-Sign in to Moodle in the browser opened by `pair`. When the terminal prompts for a code, request
-`/pair_mac` in your private Telegram chat with the bot and paste the code in the terminal. The code
-expires after 15 minutes. The browser profile and device token stay in your macOS user folder.
-The launch agent runs every five minutes while your Mac is awake and your macOS user is logged in.
-If interactive sign-in is required again, run `.venv/bin/python -m app.moodle_mac login`.
-Use `/disconnect` to revoke the device and remove your bot session. Use the client's `uninstall`
-command to stop background updates locally.
-
-For a Finder setup, download the DMG from GitHub Releases, open it, and drag `Moodle Notifier.app`
-to Applications. The ZIP is also available for users who prefer to extract the app directly.
-The bundle supports macOS 14 or newer on Apple Silicon and Intel. Its first launch downloads
-Python and Chromium. The user signs in through the browser, enters the Telegram code in a dialog,
-and the app installs the launch agent after pairing.
-
-```sh
-uv build --wheel --out-dir dist/moodle-mac-client
-python scripts/build_macos_gui.py dist/moodle-mac-client/moodle_tg_notifier-0.1.0-py3-none-any.whl dist/moodle-mac-client/Moodle-Notifier-macOS.zip
-```
-
-After adding the ZIP to a tagged GitHub release, run the `Publish macOS disk image` workflow for that tag.
-This bundle targets the deployed `moodle-api.b3mug1.dev` endpoint. The ZIP is unsigned. For general
-distribution, sign and notarize the application on macOS using a Developer ID.
+Pairing codes expire after 15 minutes. Use `/disconnect` in a private chat with the bot to revoke a
+paired device and remove its stored Moodle session.
 
 Set `MOODLE_COOKIE_ENCRYPTION_KEY` to a stable Fernet key before accepting user accounts. Generate
 one with:
