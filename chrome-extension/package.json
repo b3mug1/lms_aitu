@@ -1,0 +1,26 @@
+{
+  "name": "moodle-tg-extension",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome Extension (Manifest V3) for syncing student MoodleSession cookies to the Telegram notifier bot.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "build:firefox": "node scripts/build.mjs firefox",
+    "package": "node scripts/package-cws.mjs",
+    "package:firefox": "node scripts/package-firefox.mjs",
+    "test": "npm run typecheck && node --test tests/*.test.ts",
+    "verify": "npm run package && npm run package:firefox && npm test"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.38",
+    "@types/node": "^22.15.0",
+    "@types/webextension-polyfill": "^0.12.4",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  },
+  "dependencies": {
+    "webextension-polyfill": "^0.12.0"
+  }
+}

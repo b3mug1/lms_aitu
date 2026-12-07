@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Moodle → Telegram</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">M</div>
+          <div>
+            <h1 class="brand-title">Moodle → Telegram</h1>
+            <p class="brand-host">lms.astanait.edu.kz</p>
+          </div>
+        </div>
+        <span id="status-badge" class="badge badge-neutral">Загрузка…</span>
+      </header>
+
+      <section id="banner" class="alert hidden" role="status" aria-live="polite"></section>
+
+      <!-- View 1: Disconnected landing -->
+      <section id="view-welcome" class="card hidden">
+        <h2 class="card-title">Синхронизация сессии Moodle</h2>
+        <p class="muted">
+          Расширение автоматически передаёт обновлённую cookie <code>MoodleSession</code>
+          вашему Telegram-боту, чтобы вы получали уведомления о дедлайнах и оценках без ручного копирования.
+        </p>
+
+        <ol class="steps-mini">
+          <li>Войдите в Moodle в этом браузере (через Microsoft SSO).</li>
+          <li>Получите одноразовый код командой <code>/connect_device</code> в личном чате с ботом.</li>
+          <li>Введите код в расширении — локальный токен сохранится только в Chrome.</li>
+        </ol>
+
+        <div class="actions-stack">
+          <button id="btn-start-connect" type="button" class="btn btn-primary">
+            Подключить Moodle
+          </button>
+          <a
+            class="btn btn-secondary"
+            href="https://lms.astanait.edu.kz/my/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Открыть Moodle
+          </a>
+        </div>
+      </section>
+
+      <!-- View 2: Pairing form -->
+      <section id="view-pair" class="card hidden">
+        <div class="card-head-row">
+          <h2 class="card-title">Привязка устройства</h2>
+          <button id="btn-back-welcome" type="button" class="btn-link">Назад</button>
+        </div>
+
+        <div id="moodle-precheck" class="precheck precheck-neutral">
+          Проверяем, выполнен ли вход в Moodle…
+        </div>
+
+        <div class="instruction-box">
+          <p><strong>Как получить код:</strong></p>
+          <p>
+            Откройте личный чат с Telegram-ботом и отправьте команду
+            <code>/connect_device</code>. Бот выдаст одноразовый код, действующий 15 минут.
+          </p>
+        </div>
+
+        <form id="pair-form" class="form-stack" novalidate>
+          <label class="field-label" for="pairing-code-input">Одноразовый код из бота</label>
+          <input
+            id="pairing-code-input"
+            class="text-input mono"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Вставьте код из /connect_device"
+            required
+          />
+          <div class="actions-row">
+            <button id="btn-submit-pair" type="submit" class="btn btn-primary">
+              Связать с ботом
+            </button>
+            <button id="btn-recheck-moodle" type="button" class="btn btn-secondary">
+              Проверить вход
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- View 3: Connected status screen -->
+      <section id="view-status" class="card hidden">
+        <div class="status-header">
+          <div>
+            <h2 id="status-headline" class="card-title">Moodle подключён</h2>
+            <p id="status-subline" class="muted">Фоновая проверка каждые 5 минут</p>
+          </div>
+        </div>
+
+        <dl class="meta-grid">
+          <div class="meta-row">
+            <dt>Привязанный Moodle ID</dt>
+            <dd id="meta-paired-id" class="mono">—</dd>
+          </div>
+          <div id="meta-active-row" class="meta-row hidden">
+            <dt>Активный Moodle ID</dt>
+            <dd id="meta-active-id" class="mono text-danger">—</dd>
+          </div>
+          <div class="meta-row">
+            <dt>Последняя проверка</dt>
+            <dd id="meta-last-checked">—</dd>
+          </div>
+          <div class="meta-row">
+            <dt>Последняя передача боту</dt>
+            <dd id="meta-last-synced">—</dd>
+          </div>
+        </dl>
+
+        <div id="error-panel" class="error-panel hidden" role="alert">
+          <div class="error-panel-head">
+            <span class="error-title">Подробности ошибки</span>
+            <span id="error-code-pill" class="code-pill hidden"></span>
+          </div>
+          <p id="error-detail-text" class="error-text"></p>
+        </div>
+
+        <div class="actions-row">
+          <button id="btn-check-now" type="button" class="btn btn-primary">
+            Проверить сейчас
+          </button>
+          <a
+            class="btn btn-secondary"
+            href="https://lms.astanait.edu.kz/my/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Открыть Moodle
+          </a>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="disconnect-box">
+          <p class="disconnect-note">
+            Отключение удалит локальный токен на этом устройстве, но
+            <strong>не отзывает серверную привязку</strong>. Для полного отзыва отправьте
+            <code>/disconnect</code> в личном чате с ботом.
+          </p>
+          <div id="disconnect-initial">
+            <button id="btn-disconnect" type="button" class="btn btn-danger-outline">
+              Отключить на этом устройстве
+            </button>
+          </div>
+          <div id="disconnect-confirm" class="actions-row hidden">
+            <button id="btn-disconnect-confirm" type="button" class="btn btn-danger">
+              Подтвердить отключение
+            </button>
+            <button id="btn-disconnect-cancel" type="button" class="btn btn-secondary">
+              Отмена
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <details class="privacy-footer">
+        <summary>Права доступа и приватность</summary>
+        <p>
+          Расширение имеет доступ только к <code>lms.astanait.edu.kz</code> и
+          <code>moodle-api.b3mug1.dev</code>. Читается только cookie <code>MoodleSession</code>
+          (path <code>/</code>) и <code>M.cfg.userId</code>. Пароли, другие сайты и остальные
+          cookies не читаются и не сохраняются.
+        </p>
+      </details>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
