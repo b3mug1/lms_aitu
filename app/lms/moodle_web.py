@@ -243,38 +243,49 @@ def parse_course_activities_html(
     soup = BeautifulSoup(html, "html.parser")
     found: dict[str, AssignmentDTO] = {}
 
-    for link in soup.find_all("a", href=True):
-        full_url = urljoin(base_url + "/", str(link["href"]))
+    containers = soup.select("li.activity, [data-activityname]")
+    for container in containers:
+        link = container.select_one("a[href]")
+        full_url = urljoin(base_url + "/", str(link["href"])) if link else ""
         mod_type, cmid = extract_mod_and_cmid(full_url)
+        container_classes = " ".join(container.get("class", []))
+        if not mod_type:
+            module_match = re.search(r"\bmodtype_([a-z0-9_]+)\b", container_classes)
+            mod_type = module_match.group(1) if module_match else None
+        if not cmid:
+            raw_cmid = str(container.get("data-id") or "")
+            cmid = raw_cmid if raw_cmid.isascii() and raw_cmid.isdecimal() else None
         if mod_type not in _SUPPORTED_ACTIVITY_MODS or not cmid:
             continue
 
         key = f"{mod_type}:{cmid}"
-        # Clone or clean title without .accesshide badges
-        link_soup = BeautifulSoup(str(link), "html.parser")
-        for hidden in link_soup.select(".accesshide"):
-            hidden.decompose()
-        title = clean_html_text(str(link_soup), max_length=200)
+        title_node = (
+            link.select_one(".instancename, .activityname") or link
+            if link is not None
+            else container.select_one(".instancename, .activityname")
+        )
+        title_soup = BeautifulSoup(str(title_node), "html.parser") if title_node else None
+        if title_soup is not None:
+            for hidden in title_soup.select(".accesshide, .visually-hidden, .sr-only"):
+                hidden.decompose()
+        title = clean_html_text(str(title_soup), max_length=200) if title_soup else ""
         if not title:
             continue
 
         due_at: datetime | None = None
-        container = link.find_parent("li", class_=re.compile(r"\bactivity\b")) or link.find_parent(
-            attrs={"data-activityname": True}
+        availability = container.select_one(
+            ".activity-availability.availabilityinfo, [data-region='availabilityinfo']"
         )
-        if container:
-            availability = container.select_one(
-                ".activity-availability.availabilityinfo, [data-region='availabilityinfo']"
-            )
-            if availability is not None:
-                availability_text = clean_html_text(str(availability), max_length=500).casefold()
-                if "not available" in availability_text or "недоступ" in availability_text:
-                    if unavailable_ids is not None:
-                        unavailable_ids.add(key)
-                    continue
-            dates_block = container.select_one(".activity-dates, [data-region='activity-dates']")
-            if isinstance(dates_block, Tag):
-                due_at = _extract_due_from_dates_container(dates_block, local_tz)
+        if availability is not None:
+            availability_text = clean_html_text(str(availability), max_length=500).casefold()
+            lock_icon = availability.select_one(".fa-lock, .icon-lock") is not None
+            if lock_icon or "not available" in availability_text or "недоступ" in availability_text:
+                if unavailable_ids is not None:
+                    unavailable_ids.add(key)
+                continue
+        dates_block = container.select_one(".activity-dates, [data-region='activity-dates']")
+        if isinstance(dates_block, Tag):
+            due_at = _extract_due_from_dates_container(dates_block, local_tz)
 
         if key not in found:
             found[key] = AssignmentDTO(
@@ -283,7 +294,7 @@ def parse_course_activities_html(
                 course_name=course.name,
                 module_type=mod_type,
                 title=title,
-                url=urljoin(base_url + "/", f"mod/{mod_type}/view.php?id={cmid}"),
+                url=f"{base_url}/mod/{mod_type}/view.php?id={cmid}",
                 due_at=due_at,
                 submitted=False,
             )

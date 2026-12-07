@@ -50,8 +50,8 @@ def test_parse_course_activities_skips_group_restricted_assignment() -> None:
       <li class="activity modtype_assign" data-activityname="Group 1 task">
         <a href="/mod/assign/view.php?id=321">Group 1 task</a>
       </li>
-      <li class="activity modtype_assign" data-activityname="Group 2 task">
-        <a href="/mod/assign/view.php?id=322">Group 2 task</a>
+      <li class="activity assign modtype_assign hasinfo" data-for="cmitem" data-id="322">
+        <div class="activity-name-area"><span class="instancename">Group 2 task</span></div>
         <div class="activity-availability availabilityinfo" data-region="availabilityinfo">
           <div class="availabilityinfo"><i class="icon fa-lock"></i>
             Not available unless: You belong to <strong>SE-2402</strong>
