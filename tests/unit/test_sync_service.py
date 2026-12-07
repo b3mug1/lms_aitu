@@ -502,3 +502,36 @@ async def test_new_cookie_is_saved_only_after_successful_moodle_check(
         state = await LMSRepository(session).get_or_create_sync_state()
         assert state.session_cookie == "valid"
         assert state.consecutive_errors == 0
+
+
+@pytest.mark.asyncio
+async def test_owner_session_cookie_is_encrypted_when_key_is_configured(
+    sample_settings, db_session_factory
+) -> None:
+    from datetime import timezone
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from app.core.user_sessions import decode_owner_cookie
+
+    key = Fernet.generate_key().decode("ascii")
+    settings = sample_settings.model_copy(
+        update={"moodle_cookie_encryption_key": SecretStr(key)}
+    )
+    snapshot = LMSSnapshot(
+        fetched_at=datetime(2026, 11, 12, 10, 0, tzinfo=timezone.utc),
+        mode="cookie",
+        courses=[],
+        assignments=[],
+        grades=[],
+    )
+    client = CookieLMSClient([snapshot])
+    service = SyncService(settings, client, db_session_factory, RecordingSender())
+    res = await service.update_session_cookie("MoodleSession=secret_owner_sess_999")
+    assert res.ok is True
+
+    async with db_session_factory() as session:
+        state = await LMSRepository(session).get_or_create_sync_state()
+        assert state.session_cookie is not None
+        assert state.session_cookie.startswith("enc:")
+        assert "secret_owner_sess_999" not in state.session_cookie
+        assert decode_owner_cookie(settings, state.session_cookie) == "secret_owner_sess_999"

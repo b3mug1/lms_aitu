@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-import json
-import re
+import asyncio
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import json
+import re
 from secrets import token_urlsafe
+from time import monotonic
 from typing import Annotated
 
 import httpx
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, SecretStr
@@ -18,9 +21,35 @@ from sqlalchemy import select, update
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
 from app.core.moodle_devices import device_digest
-from app.core.user_sessions import encrypt_cookie
+from app.core.user_sessions import encrypt_cookie, is_valid_cookie_format
 from app.lms.moodle_web import extract_sesskey, is_login_page
 from app.storage.models import MoodleDeviceModel, MoodleUserAccountModel, PersonalSyncStateModel, as_utc
+
+_MAX_REQUEST_BODY_BYTES = 8192
+_MAX_MOODLE_HTML_BYTES = 2_000_000
+_RATE_LIMIT_WINDOW_SECONDS = 60.0
+_RATE_LIMIT_MAX_REQUESTS = 30
+_RATE_LIMIT_MAX_TOKEN_REQUESTS = 12
+
+
+class _SlidingWindowLimiter:
+    """In-memory per-key sliding-window rate limiter."""
+
+    def __init__(self, max_requests: int, window_seconds: float) -> None:
+        self._max_requests = max_requests
+        self._window_seconds = window_seconds
+        self._events: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str, now: float | None = None) -> bool:
+        ts = monotonic() if now is None else now
+        bucket = self._events[key]
+        cutoff = ts - self._window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= self._max_requests:
+            return False
+        bucket.append(ts)
+        return True
 
 
 class SessionUpdate(BaseModel):
@@ -28,7 +57,7 @@ class SessionUpdate(BaseModel):
 
 
 async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, str]:
-    if not re.fullmatch(r"[!-~]+", cookie) or any(char in cookie for char in ';,"\\'):
+    if not is_valid_cookie_format(cookie):
         raise HTTPException(400, "Invalid Moodle session")
     base = httpx.URL(settings.moodle_base_url)
     cookies = httpx.Cookies()
@@ -38,6 +67,8 @@ async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, s
             cookies=cookies, verify=settings.ssl_verify, timeout=settings.request_timeout_seconds
         ) as client:
             response = await client.get(f"{settings.moodle_base_url}/my/")
+            if len(response.content) > _MAX_MOODLE_HTML_BYTES:
+                raise HTTPException(502, "Unexpected Moodle response")
             active = next(
                 (
                     item.value for item in response.cookies.jar
@@ -89,6 +120,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await engine.dispose()
 
     api = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    ip_limiter = _SlidingWindowLimiter(_RATE_LIMIT_MAX_REQUESTS, _RATE_LIMIT_WINDOW_SECONDS)
+    token_limiter = _SlidingWindowLimiter(_RATE_LIMIT_MAX_TOKEN_REQUESTS, _RATE_LIMIT_WINDOW_SECONDS)
+    verify_semaphore = asyncio.Semaphore(10)
+
+    @api.middleware("http")
+    async def security_and_limits_middleware(request: Request, call_next):
+        client_ip = request.client.host if request.client else "unknown"
+        if not ip_limiter.allow(client_ip):
+            resp: Response = JSONResponse({"detail": "Too many requests"}, status_code=429)
+        else:
+            raw_len = request.headers.get("content-length")
+            too_large = False
+            if raw_len is not None:
+                try:
+                    too_large = int(raw_len) > _MAX_REQUEST_BODY_BYTES
+                except ValueError:
+                    too_large = True
+            if not too_large and len(await request.body()) > _MAX_REQUEST_BODY_BYTES:
+                too_large = True
+            if too_large:
+                resp = JSONResponse({"detail": "Payload too large"}, status_code=413)
+            else:
+                resp = await call_next(request)
+        resp.headers.setdefault("Cache-Control", "no-store")
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        return resp
 
     @api.exception_handler(RequestValidationError)
     async def invalid_request(_request, _error):
@@ -99,6 +158,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not match:
             raise HTTPException(401, "Invalid device authorization")
         digest = device_digest(match.group(1))
+        if not token_limiter.allow(digest):
+            raise HTTPException(429, "Too many requests")
         key = MoodleDeviceModel.pairing_hash if pairing else MoodleDeviceModel.device_hash
         async with factory() as session:
             device = await session.scalar(select(MoodleDeviceModel).where(key == digest))
@@ -107,7 +168,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pairing and (device.pairing_expires_at is None or as_utc(device.pairing_expires_at) <= now)
         ):
             raise HTTPException(401, "Invalid or expired device authorization")
-        moodle_user_id, cookie = await verify_moodle_session(settings, payload.cookie.get_secret_value())
+        async with verify_semaphore:
+            moodle_user_id, cookie = await verify_moodle_session(settings, payload.cookie.get_secret_value())
         if device.moodle_user_id is not None and device.moodle_user_id != moodle_user_id:
             raise HTTPException(409, "Sign in to the originally paired Moodle account")
 

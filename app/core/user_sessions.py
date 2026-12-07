@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import SecretStr
 from sqlalchemy import delete
@@ -11,6 +13,37 @@ from app.storage.models import MoodleDeviceModel, MoodleUserAccountModel, Person
 
 class UserSessionError(Exception):
     """Raised when an encrypted per-user Moodle session cannot be used."""
+
+
+_ENCRYPTED_COOKIE_PREFIX = "enc:"
+_COOKIE_ASCII_RE = re.compile(r"[!-~]+")
+
+
+def is_valid_cookie_format(cookie: str) -> bool:
+    """Validate MoodleSession cookie characters and length."""
+    if not cookie or len(cookie) > 512:
+        return False
+    if not _COOKIE_ASCII_RE.fullmatch(cookie):
+        return False
+    return not any(char in cookie for char in ';,"\\')
+
+
+def encode_owner_cookie(settings: Settings, cookie: str | None) -> str | None:
+    """Encrypt owner session_cookie when MOODLE_COOKIE_ENCRYPTION_KEY is configured."""
+    if not cookie:
+        return cookie
+    if settings.moodle_cookie_encryption_key is None:
+        return cookie
+    return f"{_ENCRYPTED_COOKIE_PREFIX}{encrypt_cookie(settings, cookie)}"
+
+
+def decode_owner_cookie(settings: Settings, stored: str | None) -> str | None:
+    """Decrypt owner session_cookie if encrypted, preserving legacy plaintext compatibility."""
+    if not stored:
+        return stored
+    if stored.startswith(_ENCRYPTED_COOKIE_PREFIX):
+        return decrypt_cookie(settings, stored[len(_ENCRYPTED_COOKIE_PREFIX) :])
+    return stored
 
 
 def _fernet(settings: Settings) -> Fernet:

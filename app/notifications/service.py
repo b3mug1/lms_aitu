@@ -11,6 +11,7 @@ from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.user_sessions import UserSessionError, decode_owner_cookie, encode_owner_cookie
 from app.lms.base import GradeDTO, LMSClient, LMSError, LMSSnapshot
 from app.lms.client import AutoMoodleClient
 from app.notifications.attendance import diff_attendance, is_attendance_grade
@@ -90,10 +91,17 @@ class SyncService:
         self._env_cookie = env_cookie.get_secret_value() if env_cookie else ""
         self._env_cookie_hash = hashlib.sha256(self._env_cookie.encode("utf-8")).hexdigest()
 
-    async def _read_saved_cookie(self) -> str | None:
+    async def _read_saved_cookie(self) -> tuple[str | None, str | None]:
         async with self._session_factory() as session:
             state = await session.get(SyncStateModel, 1)
-            return state.session_cookie if state else None
+            raw = state.session_cookie if state else None
+        if raw is None:
+            return None, None
+        try:
+            return raw, decode_owner_cookie(self._settings, raw)
+        except UserSessionError:
+            logger.warning("Could not decrypt stored owner Moodle cookie; falling back to env/reauth")
+            return raw, None
 
     async def update_session_cookie(self, cookie_value: str) -> SyncReport:
         """Verify a MoodleSession cookie before persisting it for future runs."""
@@ -108,14 +116,17 @@ class SyncService:
             return SyncReport(ok=False, error="Moodle REST authentication does not use a session cookie")
 
         async with self._lock:
-            saved_cookie = await self._read_saved_cookie()
+            raw_saved_cookie, saved_cookie = await self._read_saved_cookie()
             previous_cookie = (
                 self._lms.session_cookie if isinstance(self._lms, AutoMoodleClient) else None
             ) or saved_cookie or self._env_cookie
             self._lms.update_session_cookie(cleaned)  # type: ignore[attr-defined]
             try:
                 report = await self._sync_once_locked(
-                    trigger="setcookie", saved_cookie=saved_cookie, supplied_cookie=cleaned
+                    trigger="setcookie",
+                    saved_cookie=saved_cookie,
+                    raw_saved_cookie=raw_saved_cookie,
+                    supplied_cookie=cleaned,
                 )
             except BaseException:
                 self._lms.update_session_cookie(previous_cookie)  # type: ignore[attr-defined]
@@ -126,16 +137,26 @@ class SyncService:
 
     async def sync_once(self, trigger: str = "poll") -> SyncReport:
         async with self._lock:
+            raw_saved_cookie = None
             saved_cookie = None
             if isinstance(self._lms, AutoMoodleClient) and self._settings.moodle_auth_mode != "rest":
-                saved_cookie = await self._read_saved_cookie()
+                raw_saved_cookie, saved_cookie = await self._read_saved_cookie()
                 if saved_cookie != self._loaded_cookie:
                     self._lms.update_session_cookie(saved_cookie or self._env_cookie)
                     self._loaded_cookie = saved_cookie
-            return await self._sync_once_locked(trigger, saved_cookie=saved_cookie)
+            return await self._sync_once_locked(
+                trigger,
+                saved_cookie=saved_cookie,
+                raw_saved_cookie=raw_saved_cookie,
+            )
 
     async def _sync_once_locked(
-        self, trigger: str, *, saved_cookie: str | None, supplied_cookie: str | None = None
+        self,
+        trigger: str,
+        *,
+        saved_cookie: str | None,
+        raw_saved_cookie: str | None = None,
+        supplied_cookie: str | None = None,
     ) -> SyncReport:
         now = as_utc(self._clock()) or datetime.now(timezone.utc)
         try:
@@ -152,7 +173,9 @@ class SyncService:
         current_cookie = (
             self._lms.session_cookie if isinstance(self._lms, AutoMoodleClient) else None
         ) or supplied_cookie
-        return await self._process_snapshot(snapshot, now, trigger, saved_cookie, current_cookie)
+        return await self._process_snapshot(
+            snapshot, now, trigger, saved_cookie, raw_saved_cookie, current_cookie
+        )
 
     async def _handle_sync_error(self, now: datetime, error_message: str) -> SyncReport:
         logger.error("Moodle sync failed: %s", error_message)
@@ -187,6 +210,7 @@ class SyncService:
         now: datetime,
         trigger: str,
         saved_cookie: str | None,
+        raw_saved_cookie: str | None,
         current_cookie: str | None,
     ) -> SyncReport:
         tz = self._settings.tz_info
@@ -337,11 +361,18 @@ class SyncService:
             state.error_alert_sent = False
 
             cookie_persisted = False
-            if current_cookie and current_cookie != saved_cookie:
+            needs_encryption_upgrade = bool(
+                current_cookie
+                and self._settings.moodle_cookie_encryption_key is not None
+                and raw_saved_cookie is not None
+                and not raw_saved_cookie.startswith("enc:")
+            )
+            if current_cookie and (current_cookie != saved_cookie or needs_encryption_upgrade):
+                stored_cookie = encode_owner_cookie(self._settings, current_cookie)
                 result = await session.execute(
                     update(SyncStateModel)
-                    .where(SyncStateModel.id == state.id, SyncStateModel.session_cookie == saved_cookie)
-                    .values(session_cookie=current_cookie, env_cookie_hash=self._env_cookie_hash)
+                    .where(SyncStateModel.id == state.id, SyncStateModel.session_cookie == raw_saved_cookie)
+                    .values(session_cookie=stored_cookie, env_cookie_hash=self._env_cookie_hash)
                 )
                 cookie_persisted = result.rowcount == 1
             await session.commit()

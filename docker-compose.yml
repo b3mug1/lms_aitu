@@ -3,6 +3,11 @@ services:
     build: .
     container_name: moodle_bot
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
     env_file:
       - .env
     environment:

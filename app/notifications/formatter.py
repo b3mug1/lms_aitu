@@ -28,7 +28,7 @@ def format_new_course_file(course_name: str, item: CourseFileDTO) -> str:
     lines = ["📎 <b>Новый файл в Moodle</b>", f"Курс: {_esc(course_name)}"]
     if item.section_name:
         lines.append(f"Раздел: {_esc(item.section_name)}")
-    lines.append(f'<a href="{_esc(item.url)}">{_esc(item.title or "Открыть файл")}</a>')
+    lines.append(_safe_anchor(item.url, item.title or "Открыть файл"))
     return "\n".join(lines)
 
 
@@ -87,6 +87,20 @@ def format_local_dt(dt: datetime | None, tz: ZoneInfo) -> str:
 
 def _esc(text: str | None) -> str:
     return html.escape(text or "", quote=True)
+
+
+def _safe_http_url(url: str | None) -> str:
+    cleaned = (url or "").strip()
+    if cleaned.startswith(("https://", "http://")):
+        return cleaned
+    return ""
+
+
+def _safe_anchor(url: str | None, label: str) -> str:
+    safe_url = _safe_http_url(url)
+    if not safe_url:
+        return _esc(label)
+    return f'<a href="{_esc(safe_url)}">{_esc(label)}</a>'
 
 
 _WEEKDAYS_RU = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
@@ -156,9 +170,10 @@ def _remaining_short(due_at: datetime, now: datetime) -> str:
 
 
 def _format_link(url: str | None, label: str = "Открыть в Moodle") -> str:
-    if not url:
+    safe_url = _safe_http_url(url)
+    if not safe_url:
         return ""
-    return f'<a href="{_esc(url)}">{_esc(label)}</a>'
+    return f'<a href="{_esc(safe_url)}">{_esc(label)}</a>'
 
 
 def format_student_profile_lines(
@@ -381,11 +396,7 @@ def format_deadlines_list(
     lines = [f"<b>{header} · {len(assignments)}</b>", ""]
     for item in assignments:
         due_dt = as_utc(item.due_at)
-        title_html = (
-            f'<a href="{_esc(item.url)}">{_esc(_display_title(item.title))}</a>'
-            if item.url
-            else _esc(_display_title(item.title))
-        )
+        title_html = _safe_anchor(item.url, _display_title(item.title))
         if item.submitted:
             status = "<i>сдано</i>"
         elif due_dt is None:
@@ -431,11 +442,7 @@ def format_grades_list(grades: list[GradeModel | GradeDTO], tz: ZoneInfo) -> str
         lines.append(f"<b>{_esc(course_name)}</b>")
         for item in items:
             score = _format_grade_score(item)
-            name_html = (
-                f'<a href="{_esc(item.url)}">{_esc(_display_title(item.item_name))}</a>'
-                if item.url
-                else _esc(_display_title(item.item_name))
-            )
+            name_html = _safe_anchor(item.url, _display_title(item.item_name))
             line = f"• {name_html} — {_score_dot(item)}<b>{score}</b>"
             if item.graded_at:
                 line += f" · <i>{_compact_dt(item.graded_at, tz, now, weekday=False)}</i>"
@@ -530,11 +537,7 @@ def format_course_details(
     course_name, separator, teacher_name = course.name.partition("|")
     course_name = course_name.strip()
     teacher_name = teacher_name.strip()
-    course_title = (
-        f'<a href="{_esc(course.url)}">{_esc(course_name)}</a>'
-        if course.url
-        else _esc(course_name)
-    )
+    course_title = _safe_anchor(course.url, course_name)
     lines = [f"<b>{course_title}</b>"]
     if separator and teacher_name:
         lines.append(f"Преподаватель: {_esc(teacher_name)}")
@@ -559,11 +562,7 @@ def format_course_details(
     if activity_grades:
         lines.append(f"<b>ОЦЕНКИ · {len(activity_grades)}</b>")
         for g in activity_grades:
-            name_html = (
-                f'<a href="{_esc(g.url)}">{_esc(_display_title(g.item_name))}</a>'
-                if g.url
-                else _esc(_display_title(g.item_name))
-            )
+            name_html = _safe_anchor(g.url, _display_title(g.item_name))
             lines.append(f"  • {name_html} — {_score_dot(g)}<b>{_format_grade_score(g)}</b>")
             if g.feedback:
                 lines.append(f"    Комментарий: <i>{_esc(g.feedback)}</i>")
@@ -601,11 +600,7 @@ def format_course_details(
             lines.append("<b>ЗАДАНИЯ</b> · активных нет")
         for item in sorted(active_assigns, key=_active_sort_key):
             due = as_utc(item.due_at)
-            title_html = (
-                f'<a href="{_esc(item.url)}">{_esc(_display_title(item.title))}</a>'
-                if item.url
-                else _esc(_display_title(item.title))
-            )
+            title_html = _safe_anchor(item.url, _display_title(item.title))
             if due is None:
                 lines.append(f"  • {title_html} · <i>срок не указан</i>")
             elif item.submitted:
@@ -646,11 +641,7 @@ def format_courses_list(courses: list[CourseModel]) -> str:
 
     lines = [f"<b>Предметы ({len(courses)}):</b>", ""]
     for idx, course in enumerate(courses, start=1):
-        name_html = (
-            f'<a href="{_esc(course.url)}">{_esc(course.name)}</a>'
-            if course.url
-            else _esc(course.name)
-        )
+        name_html = _safe_anchor(course.url, course.name)
         lines.append(f"{idx}. {name_html}")
     return "\n".join(lines)
 

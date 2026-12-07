@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 from sqlalchemy.engine import make_url
 
 from app.core.config import Settings
-from app.core.user_sessions import save_user_cookie
+from app.core.user_sessions import encode_owner_cookie, save_user_cookie
 from app.core.database import create_engine_and_session_factory
 from app.lms.moodle_web import (
     clean_html_text,
@@ -76,7 +76,7 @@ def _format_asyncpg_url(raw_url: str) -> str:
     query = dict(u.query)
     query.pop("channel_binding", None)
     query.pop("sslmode", None)
-    query["ssl"] = "require"
+    query["ssl"] = "verify-full"
     return u.set(query=query).render_as_string(hide_password=False)
 
 
@@ -170,7 +170,7 @@ class MoodleSSORefresher:
                 async with session_factory() as session:
                     repo = LMSRepository(session)
                     state = await repo.get_or_create_sync_state()
-                    state.session_cookie = new_cookie
+                    state.session_cookie = encode_owner_cookie(self.settings, new_cookie)
                     state.env_cookie_hash = env_hash
                     if fullname:
                         state.user_fullname = fullname

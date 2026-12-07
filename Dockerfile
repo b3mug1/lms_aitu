@@ -1,7 +1,8 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
 
@@ -16,12 +17,18 @@ COPY pyproject.toml README.md .
 COPY app/ ./app/
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir ".[sso]" && \
-    python -m playwright install --with-deps chromium
+    python -m playwright install --with-deps chromium && \
+    chmod -R a+rX /ms-playwright
 
 # Copy application source
 COPY scripts/ ./scripts/
 
-# Create data directory for persistent files
-RUN mkdir -p /app/data
+# Create non-root user and data directory for persistent files
+RUN groupadd --system appuser && \
+    useradd --system --gid appuser --create-home appuser && \
+    mkdir -p /app/data && \
+    chown -R appuser:appuser /app
+
+USER appuser
 
 CMD ["python", "-m", "app.main"]

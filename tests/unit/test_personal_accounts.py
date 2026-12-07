@@ -292,6 +292,22 @@ async def test_personal_accounts_isolation_and_workflow(
         await dp.feed_update(bot, _make_private_msg_update(43, user_a_id, "/check"))
         assert fetch_calls == 3  # Explicit refresh always fetches live Moodle data.
 
+        # Immediate repeat /check is throttled by per-user cooldown
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_msg_update(46, user_a_id, "/check"))
+        assert fetch_calls == 3
+        assert any("проверен менее 30 секунд назад" in txt for _, txt in tg_session.sent_texts)
+
+        # /setcookie in group chat is rejected even if group matches
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_group_msg_update(47, settings.telegram_chat_id, "/setcookie MoodleSession=abc"))
+        assert any("только в личном чате" in txt for _, txt in tg_session.sent_texts)
+
+        # Invalid cookie characters in /connect are rejected
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_msg_update(48, user_a_id, '/connect MoodleSession=bad"cookie'))
+        assert any("Передайте" in txt or "передайте" in txt for _, txt in tg_session.sent_texts)
+
         # Profile & Status show student name, group, and barcode without redundant Moodle requests
         tg_session.sent_texts.clear()
         await dp.feed_update(bot, _make_private_msg_update(44, user_a_id, "/profile"))

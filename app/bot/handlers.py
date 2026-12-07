@@ -27,6 +27,7 @@ from app.core.user_sessions import (
     UserSessionError,
     delete_user_account,
     get_user_account,
+    is_valid_cookie_format,
     load_user_cookie,
     save_user_cookie,
     update_user_profile,
@@ -102,7 +103,11 @@ MAIN_MENU = ReplyKeyboardMarkup(
 
 _SNAPSHOT_TTL_SECONDS = 60
 _MAX_CACHED_SNAPSHOTS = 128
+_PERSONAL_CHECK_COOLDOWN_SECONDS = 30.0
+_PERSONAL_CONNECT_COOLDOWN_SECONDS = 10.0
 _snapshot_cache: dict[tuple[str, int, str], tuple[float, LMSSnapshot]] = {}
+_personal_check_timestamps: dict[tuple[str, int], float] = {}
+_personal_connect_timestamps: dict[tuple[str, int], float] = {}
 
 
 def _cached_snapshot_key(database_url: str, user_id: int, cookie: str) -> tuple[str, int, str]:
@@ -446,7 +451,7 @@ def create_bot_router(
 
         if cookie_value.startswith("MoodleSession="):
             cookie_value = cookie_value.partition("=")[2].strip()
-        if not cookie_value or len(cookie_value) > 512 or re.search(r"[;\s]", cookie_value):
+        if not is_valid_cookie_format(cookie_value):
             await message.answer(
                 "Отправьте /connect без параметров, чтобы получить инструкцию, "
                 "либо передайте <code>/connect MoodleSession=значение</code>."
@@ -469,6 +474,14 @@ def create_bot_router(
                 "MOODLE_COOKIE_ENCRYPTION_KEY."
             )
             return
+
+        connect_key = (settings.database_url, message.from_user.id)
+        now_mono = monotonic()
+        last_connect = _personal_connect_timestamps.get(connect_key)
+        if last_connect is not None and (now_mono - last_connect) < _PERSONAL_CONNECT_COOLDOWN_SECONDS:
+            await message.answer("Подождите несколько секунд перед повторной попыткой подключения.")
+            return
+        _personal_connect_timestamps[connect_key] = now_mono
 
         await message.answer("Проверяю сессию Moodle и загружаю ваши курсы...")
         try:
@@ -557,6 +570,8 @@ def create_bot_router(
             return
         removed = await delete_user_account(session_factory, message.from_user.id)
         _invalidate_user_snapshot(settings.database_url, message.from_user.id)
+        _personal_check_timestamps.pop((settings.database_url, message.from_user.id), None)
+        _personal_connect_timestamps.pop((settings.database_url, message.from_user.id), None)
         await message.answer(
             "Личная сессия Moodle удалена из бота."
             if removed
@@ -567,11 +582,25 @@ def create_bot_router(
     @router.message(Command("check"))
     @router.message(F.text == MENU_CHECK)
     async def cmd_check(message: Message) -> None:
+        is_owner_chat = (
+            message.chat.id == settings.telegram_chat_id
+            or (message.from_user and message.from_user.id == settings.telegram_chat_id)
+        )
+        if not is_owner_chat and message.chat.type == "private" and message.from_user is not None:
+            check_key = (settings.database_url, message.from_user.id)
+            last_check = _personal_check_timestamps.get(check_key)
+            if last_check is not None and (monotonic() - last_check) < _PERSONAL_CHECK_COOLDOWN_SECONDS:
+                await message.answer(
+                    "Moodle уже проверен менее 30 секунд назад. Данные актуальны.",
+                    reply_markup=MAIN_MENU,
+                )
+                return
         personal, snapshot = await _personal_snapshot(message, refresh=True)
         if personal:
             if snapshot is None:
                 return
             if message.from_user is not None:
+                _personal_check_timestamps[(settings.database_url, message.from_user.id)] = monotonic()
                 await update_user_profile(
                     session_factory,
                     message.from_user.id,
@@ -922,6 +951,9 @@ def create_bot_router(
 
     @router.message(Command("setcookie"))
     async def cmd_setcookie(message: Message, command: CommandObject) -> None:
+        if message.chat.type != "private":
+            await message.answer("Отправляйте /setcookie только в личном чате с ботом, не в группе.")
+            return
         if not await _is_authorized_message(message):
             return
         cookie_val = (command.args or "").strip()
@@ -937,6 +969,10 @@ def create_bot_router(
             await message.delete()
         except (TelegramBadRequest, TelegramForbiddenError):
             pass
+        cleaned_cookie = cookie_val.partition("=")[2].strip() if cookie_val.startswith("MoodleSession=") else cookie_val
+        if not is_valid_cookie_format(cleaned_cookie):
+            await message.answer("Некорректный формат MoodleSession cookie.")
+            return
         await message.answer("Обновляю сессию и проверяю подключение к Moodle...")
         report = await sync_service.update_session_cookie(cookie_val)
         if report.skipped:

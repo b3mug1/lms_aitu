@@ -295,3 +295,11 @@ def test_expired_cookie_status_explains_recovery() -> None:
     assert "Сессия Moodle истекла" in message
     assert "<code>/setcookie</code>" in message
     assert "MOODLE_USERNAME" not in message
+
+
+def test_formatter_strips_non_http_urls_from_anchors() -> None:
+    course = CourseDTO(id=1, name="Security", url="javascript:alert(1)")
+    msg = format_course_details(course, [], [], ZoneInfo("Asia/Almaty"), datetime(2026, 11, 17, 12, 0, tzinfo=timezone.utc))
+    assert "javascript:" not in msg
+    assert "<a " not in msg
+    assert "<b>Security</b>" in msg

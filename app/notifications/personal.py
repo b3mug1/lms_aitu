@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.user_sessions import UserSessionError, decrypt_cookie
+from app.core.user_sessions import UserSessionError, decrypt_cookie, encrypt_cookie
 from app.lms.base import LMSError
 from app.lms.client import AutoMoodleClient
 from app.notifications.attendance import diff_attendance, is_attendance_grade
@@ -91,6 +91,7 @@ async def sync_personal_accounts(
             client = AutoMoodleClient(user_settings)
             try:
                 snapshot = await client.fetch_snapshot()
+                rotated_cookie = client.session_cookie
             finally:
                 await client.close()
 
@@ -107,6 +108,8 @@ async def sync_personal_accounts(
             async with session_factory() as session:
                 account = await session.get(MoodleUserAccountModel, user_id)
                 if account is not None:
+                    if rotated_cookie and rotated_cookie != cookie:
+                        account.encrypted_cookie = encrypt_cookie(settings, rotated_cookie)
                     if snapshot.user_fullname:
                         account.user_fullname = snapshot.user_fullname
                     if snapshot.user_group:

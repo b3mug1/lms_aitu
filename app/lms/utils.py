@@ -124,7 +124,7 @@ def extract_mod_and_cmid(url: str | None) -> tuple[str | None, str | None]:
 
 def stable_short_hash(text: str) -> str:
     """Return a deterministic 12-char hash for fallback item IDs."""
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def parse_moodle_datetime(text: str | None, local_tz: ZoneInfo) -> datetime | None:
