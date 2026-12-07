@@ -301,36 +301,93 @@ def create_bot_router(
                 message.from_user
                 and await user_account_exists(session_factory, message.from_user.id)
             )
-            if connected:
+            connection_help = (
+                "<b>Подключение Moodle</b>\n"
+                "• Нажмите «Подключить Moodle», чтобы увидеть инструкцию.\n"
+                "• Для ручного подключения отправьте в личном чате "
+                "<code>/connect MoodleSession=ваша_cookie</code>. Cookie можно взять в настройках "
+                "cookies браузера. Не отправляйте её в групповой чат.\n"
+                "• Для подключения расширения войдите в Moodle в Chrome, нажмите "
+                "«Подключить расширение» и введите в расширении код из ответа бота.\n"
+                "• Если Moodle завершил сессию, подключите её заново через «Подключить Moodle» "
+                "или расширение.\n"
+                "• /disconnect удаляет сохранённую сессию и отключает устройство."
+            )
+            if not connected:
                 await message.answer(
-                    "<b>Ваш Moodle</b>\n"
-                    "Предметы — задания и оценки по курсам.\n"
-                    "Сроки сдачи — ближайшие работы.\n"
-                    "Последние оценки — новые результаты.\n"
-                    "Стипендия — нужный балл на финале.\n\n"
-                    "Для обновления сессии: /connect. Для отключения: /disconnect.",
-                    reply_markup=MAIN_MENU,
+                    "<b>Инструкция по боту</b>\n"
+                    "Подключите личный Moodle, чтобы бот показывал данные ваших курсов.\n\n"
+                    "<b>Кнопки меню</b>\n"
+                    "• <b>Предметы</b> — список курсов. Выберите курс, чтобы посмотреть задания и оценки.\n"
+                    "• <b>Сроки сдачи</b> — ближайшие дедлайны.\n"
+                    "• <b>Последние оценки</b> — свежие оценки из Moodle.\n"
+                    "• <b>Стипендия</b> — расчёт по курсам или вручную по Midterm и Endterm.\n"
+                    "• <b>Проверить Moodle</b> — проверить обновления сейчас.\n"
+                    "• <b>Состояние</b> — проверить подключение и последнюю синхронизацию.\n\n"
+                    "<b>Команды</b>\n"
+                    "<code>/connect</code> — инструкция или ручное подключение Moodle.\n"
+                    "<code>/connect_device</code> — код для привязки расширения браузера.\n"
+                    "<code>/courses</code> и <code>/grades</code> — предметы и оценки.\n"
+                    "<code>/grades recent</code> — список последних оценок.\n"
+                    "<code>/deadlines</code> — ближайшие сроки. Добавьте <code>all</code>, чтобы включить сданные работы.\n"
+                    "<code>/scholarship 75 80</code> — ручной расчёт по Midterm и Endterm. Также работают "
+                    "<code>/calc</code> и <code>/stipendia</code>.\n"
+                    "<code>/check</code> — проверить Moodle сейчас. <code>/status</code> — статус подключения.\n"
+                    "<code>/disconnect</code> — удалить подключённую сессию и отключить устройство.\n\n"
+                    + connection_help,
+                    reply_markup=CONNECT_MENU,
                 )
                 return
+
             await message.answer(
-                "<b>Ваш Moodle в Telegram</b>\n"
-                "Смотрите предметы, оценки и сроки сдачи в одном месте.\n\n"
-                "Нажмите «Подключить Moodle», чтобы получить инструкцию.\n"
-                "Команда для подключения: <code>/connect MoodleSession=значение</code>.",
-                reply_markup=CONNECT_MENU,
+                "<b>Инструкция по боту</b>\n\n"
+                "<b>Кнопки меню</b>\n"
+                "• <b>Предметы</b> — список курсов. Выберите курс, чтобы открыть его задания и оценки.\n"
+                "• <b>Сроки сдачи</b> — ближайшие дедлайны. Команда <code>/deadlines all</code> "
+                "также показывает уже сданные работы.\n"
+                "• <b>Последние оценки</b> — последние результаты. Команда "
+                "<code>/grades recent</code> показывает их списком.\n"
+                "• <b>Стипендия</b> — расчёт по оценкам курсов или вручную по Midterm и Endterm, "
+                "например <code>/scholarship 75 80</code>.\n"
+                "• <b>Проверить Moodle</b> — запустить проверку сейчас.\n"
+                "• <b>Состояние</b> — проверить подключение и время последней синхронизации.\n\n"
+                "<b>Команды</b>\n"
+                "<code>/start</code> и <code>/help</code> — показать эту инструкцию.\n"
+                "<code>/connect</code> — подключить Moodle вручную. Для этого отправьте "
+                "<code>/connect MoodleSession=ваша_cookie</code>.\n"
+                "<code>/connect_device</code> — получить код для подключения расширения.\n"
+                "<code>/check</code>, <code>/courses</code>, <code>/grades</code>, "
+                "<code>/deadlines</code>, <code>/status</code> — те же действия, что и кнопки меню.\n"
+                "<code>/disconnect</code> — удалить сессию Moodle и отключить устройство.\n\n"
+                + connection_help
+                + ("\n\nКоманда <code>/setcookie</code> предназначена только для владельца бота." if message.chat.id == settings.telegram_chat_id else ""),
+                reply_markup=MAIN_MENU,
             )
             return
         if not await _is_authorized_message(message):
             return
         text = (
-            "<b>Ваш Moodle</b>\n"
-            "Предметы — задания и оценки по курсам.\n"
-            "Сроки сдачи — ближайшие работы.\n"
-            "Последние оценки — новые результаты.\n"
-            "Стипендия — нужный балл на финале.\n\n"
-            "«Проверить Moodle» обновит данные. «Состояние» покажет результат последней проверки.\n"
-            "Ручной расчёт: <code>/scholarship 75 80</code>. "
-            "Для ручного обновления сессии владельца используйте /setcookie."
+            "<b>Инструкция по боту</b>\n\n"
+            "<b>Кнопки меню</b>\n"
+            "• <b>Предметы</b> — список курсов. Выберите курс, чтобы открыть его задания и оценки.\n"
+            "• <b>Сроки сдачи</b> — ближайшие дедлайны. Команда <code>/deadlines all</code> "
+            "также показывает уже сданные работы.\n"
+            "• <b>Последние оценки</b> — последние результаты. Команда "
+            "<code>/grades recent</code> показывает их списком.\n"
+            "• <b>Стипендия</b> — расчёт по оценкам курсов или вручную по Midterm и Endterm, "
+            "например <code>/scholarship 75 80</code>.\n"
+            "• <b>Проверить Moodle</b> — запустить проверку сейчас.\n"
+            "• <b>Состояние</b> — проверить подключение и время последней синхронизации.\n\n"
+            "<b>Команды</b>\n"
+            "<code>/start</code> и <code>/help</code> — показать эту инструкцию.\n"
+            "<code>/connect</code> — подключить Moodle вручную. Для проверки отправьте "
+            "<code>/connect MoodleSession=ваша_cookie</code> в личном чате.\n"
+            "<code>/connect_device</code> — получить код для подключения расширения.\n"
+            "<code>/check</code>, <code>/courses</code>, <code>/grades</code>, "
+            "<code>/deadlines</code>, <code>/status</code> — действия из меню.\n"
+            "<code>/disconnect</code> — удалить сессию Moodle и отключить устройство.\n\n"
+            "Если сессия истекла, подключите Moodle заново через /connect или расширение."
+            + ("\nДля обновления сессии владельца доступна команда <code>/setcookie</code>." if message.chat.id == settings.telegram_chat_id else "")
         )
         await message.answer(text, reply_markup=MAIN_MENU)
 
