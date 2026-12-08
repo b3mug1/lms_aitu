@@ -22,7 +22,8 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.moodle_devices import create_pairing_code, save_pairing_message_id
+from app.core.keep_alive import build_session_expired_prompt
+from app.core.moodle_devices import create_pairing_code, has_paired_device, save_pairing_message_id
 from app.core.user_sessions import (
     UserSessionError,
     delete_user_account,
@@ -238,9 +239,13 @@ def create_bot_router(
                 return True, None
             return True, await _fetch_user_snapshot(message.from_user.id, cookie, refresh=refresh)
         except LMSAuthError:
-            await message.answer(
-                "Сессия Moodle истекла. Отправьте /connect в личном чате с ботом, чтобы получить инструкцию."
+            has_device = await has_paired_device(session_factory, message.from_user.id)
+            text, markup = build_session_expired_prompt(
+                settings.moodle_base_url,
+                has_paired_device=has_device,
+                device_api_enabled=bool(settings.moodle_device_api_url),
             )
+            await message.answer(text, reply_markup=markup)
         except UserSessionError:
             await message.answer(
                 "Не удалось расшифровать сохранённую сессию. Отправьте cookie повторно через /connect."
@@ -286,7 +291,10 @@ def create_bot_router(
             return True, await _fetch_user_snapshot(callback.from_user.id, cookie)
         except LMSAuthError:
             try:
-                await callback.answer("Сессия истекла. Подключите новую через /connect.", show_alert=True)
+                await callback.answer(
+                    "Сессия истекла. Откройте Moodle в браузере с расширением или отправьте /connect.",
+                    show_alert=True,
+                )
             except TelegramBadRequest:
                 pass
         except Exception:

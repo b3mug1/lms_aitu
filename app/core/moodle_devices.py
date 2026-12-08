@@ -35,3 +35,12 @@ async def save_pairing_message_id(
         device = await session.get(MoodleDeviceModel, telegram_user_id, with_for_update=True)
         if device is not None and device.pairing_hash is not None:
             device.pairing_message_id = message_id
+
+
+async def has_paired_device(
+    factory: async_sessionmaker[AsyncSession], telegram_user_id: int
+) -> bool:
+    """Return True if the Telegram user currently has an active paired extension device."""
+    async with factory() as session:
+        device = await session.get(MoodleDeviceModel, telegram_user_id)
+        return device is not None and device.device_hash is not None

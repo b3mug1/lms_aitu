@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.core.config import Settings
+from app.core.moodle_devices import has_paired_device
 from app.core.user_sessions import (
     UserSessionError,
     decrypt_cookie,
@@ -20,6 +22,42 @@ from app.lms.moodle_web import clean_html_text, get_moodle_session_cookie, is_lo
 from app.storage.models import MoodleUserAccountModel
 
 logger = logging.getLogger(__name__)
+
+
+def build_session_expired_prompt(
+    moodle_base_url: str,
+    *,
+    has_paired_device: bool,
+    device_api_enabled: bool,
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Build an expired-session notice with a one-click 'Open Moodle' button."""
+    moodle_url = f"{moodle_base_url.rstrip('/')}/my/"
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Открыть Moodle", url=moodle_url)]
+        ]
+    )
+    if has_paired_device:
+        action_hint = (
+            "Нажмите <b>«Открыть Moodle»</b> ниже в браузере с расширением и войдите — "
+            "сессия восстановится автоматически. Либо обновите её вручную через /connect."
+        )
+    elif device_api_enabled:
+        action_hint = (
+            "Чтобы снова получать обновления, нажмите <b>«Открыть Moodle»</b>, войдите в аккаунт "
+            "и отправьте /connect (или подключите расширение через /connect_device)."
+        )
+    else:
+        action_hint = (
+            "Чтобы снова получать обновления, нажмите <b>«Открыть Moodle»</b>, войдите в аккаунт "
+            "и отправьте /connect."
+        )
+    text = (
+        "⚠️ <b>Сессия в Moodle была завершена</b>\n\n"
+        "Возможно, вы нажали «Выход» на сайте Moodle или университет сбросил старые токены.\n"
+        f"{action_hint}"
+    )
+    return text, markup
 
 
 async def _touch_single_user(
@@ -92,15 +130,20 @@ async def _touch_single_user(
                     )
                     await session.commit()
                 if claim.rowcount:
+                    has_device = await has_paired_device(
+                        session_factory, account.telegram_user_id
+                    )
+                    text, markup = build_session_expired_prompt(
+                        settings.moodle_base_url,
+                        has_paired_device=has_device,
+                        device_api_enabled=bool(settings.moodle_device_api_url),
+                    )
                     try:
                         await bot.send_message(
                             chat_id=account.telegram_user_id,
-                            text=(
-                                "⚠️ <b>Сессия в Moodle была завершена</b>\n\n"
-                                "Возможно, вы нажали «Выход» на сайте Moodle или университет сбросил старые токены.\n"
-                                "Чтобы снова получать обновления, отправьте команду /connect."
-                            ),
+                            text=text,
                             parse_mode="HTML",
+                            reply_markup=markup,
                         )
                     except TelegramAPIError as err:
                         logger.debug(
