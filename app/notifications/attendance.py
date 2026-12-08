@@ -44,7 +44,9 @@ def diff_attendance(
         old = previous.get(grade.id)
         previous_percentage = old["percentage"] if old is not None else None
         previous_marks = old["marks"] if old is not None else None
+        previous_sessions = old.get("sessions", {}) if old is not None else None
         marks = grade.attendance_marks
+        sessions = grade.attendance_sessions
         if marks is None and previous_marks is not None:
             # The report was previously available. Keep its baseline until it returns.
             continue
@@ -53,17 +55,34 @@ def diff_attendance(
         if percentage is None and previous_percentage is not None:
             percentage = previous_percentage
         if previous_marks is not None and marks is not None:
-            changed_marks = [status for key, status in marks.items() if previous_marks.get(key) != status]
+            changed_keys = [key for key, status in marks.items() if previous_marks.get(key) != status]
+            changed_marks = [marks[key] for key in changed_keys]
             stored_marks = {**previous_marks, **marks}
         else:
+            changed_keys = []
             changed_marks = []
             stored_marks = marks
 
         first_record = old is None and grade.id not in known_grade_ids and (percentage is not None or marks)
         percentage_changed = old is not None and percentage != previous_percentage
         if notify and (first_record or percentage_changed or changed_marks):
-            statuses = changed_marks or (list(marks.values())[-1:] if first_record and marks else [])
-            messages.append(format_attendance_notification(grade, percentage, previous_percentage, statuses))
+            if changed_keys:
+                session_keys = changed_keys
+                statuses = changed_marks
+            elif first_record and marks:
+                session_keys = [next(reversed(marks))]
+                statuses = [marks[session_keys[0]]]
+            else:
+                session_keys = []
+                statuses = []
+            descriptions = [
+                (sessions or {}).get(key) or (previous_sessions or {}).get(key, "")
+                for key in session_keys
+            ]
+            messages.append(format_attendance_notification(
+                grade, percentage, previous_percentage, statuses, descriptions
+            ))
 
-        previous[grade.id] = {"percentage": percentage, "marks": stored_marks}
+        stored_sessions = {**(previous_sessions or {}), **(sessions or {})} if stored_marks is not None else None
+        previous[grade.id] = {"percentage": percentage, "marks": stored_marks, "sessions": stored_sessions}
     return json.dumps(previous, ensure_ascii=False), messages

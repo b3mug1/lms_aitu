@@ -318,7 +318,22 @@ def format_attendance_notification(
     percentage: float | None,
     previous_percentage: float | None,
     statuses: list[str],
+    session_descriptions: list[str] | None = None,
 ) -> str:
+    def describe_session(description: str) -> str:
+        type_patterns = (
+            (r"^(?:lecture|лекция)\b\s*[:\-–—]?\s*", "Лекция"),
+            (r"^(?:practice|practical|практика|практическое занятие)\b\s*[:\-–—]?\s*", "Практика"),
+            (r"^(?:laboratory|lab|лабораторная работа)\b\s*[:\-–—]?\s*", "Лабораторная работа"),
+            (r"^(?:seminar|семинар)\b\s*[:\-–—]?\s*", "Семинар"),
+        )
+        for pattern, label in type_patterns:
+            match = re.match(pattern, description, flags=re.IGNORECASE)
+            if match:
+                details = description[match.end():].strip()
+                return f"{label}: {details}" if details else label
+        return description
+
     status_labels = {
         "absent": "Пропуск",
         "present": "Присутствие",
@@ -332,6 +347,13 @@ def format_attendance_notification(
     labels = dict.fromkeys(status_labels.get(status.casefold(), status) for status in statuses)
     if labels:
         lines.append(f"Отметка: {_esc(', '.join(labels))}")
+    descriptions = list(dict.fromkeys(
+        describe_session(description)
+        for description in (session_descriptions or [])
+        if description
+    ))
+    if descriptions:
+        lines.append(f"Тип занятия: {_esc('; '.join(descriptions))}")
     if percentage is not None:
         current = f"{percentage:.2f}".rstrip("0").rstrip(".") + "%"
         if previous_percentage is not None and previous_percentage != percentage:

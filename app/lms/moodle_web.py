@@ -522,7 +522,9 @@ def parse_gradebook_html(
     return grades
 
 
-def parse_attendance_report_html(html: str) -> tuple[float | None, dict[str, str]] | None:
+def parse_attendance_report_html(
+    html: str,
+) -> tuple[float | None, dict[str, str], dict[str, str]] | None:
     """Read the student's marked sessions and current percentage from Attendance."""
     soup = BeautifulSoup(html, "html.parser")
     table = soup.select_one("table.attwidth:has(th.statuscol)")
@@ -530,6 +532,7 @@ def parse_attendance_report_html(html: str) -> tuple[float | None, dict[str, str
         return None
 
     marks: dict[str, str] = {}
+    sessions: dict[str, str] = {}
     for row in table.select("tbody tr"):
         date = row.select_one("td.datecol")
         status = row.select_one("td.statuscol")
@@ -544,10 +547,14 @@ def parse_attendance_report_html(html: str) -> tuple[float | None, dict[str, str
         if not label or label == "?":
             continue
         description = row.select_one("td.desccol")
+        description_text = clean_html_text(str(description), max_length=240) if description else ""
         session = date.get_text(" ", strip=True)
-        if description is not None:
-            session += "|" + description.get_text(" ", strip=True)
-        marks[stable_short_hash(session)] = label
+        if description_text:
+            session += "|" + description_text
+        session_id = stable_short_hash(session)
+        marks[session_id] = label
+        if description_text:
+            sessions[session_id] = description_text
 
     # The first percentage in the summary describes completed sessions.
     percentage = None
@@ -556,7 +563,7 @@ def parse_attendance_report_html(html: str) -> tuple[float | None, dict[str, str
         if "%" in value:
             percentage = parse_first_float(value)
             break
-    return percentage, marks
+    return percentage, marks, sessions
 
 
 async def renew_moodle_session(settings: Settings) -> str:
@@ -1058,7 +1065,11 @@ class MoodleWebClient:
                 return
             report = parse_attendance_report_html(response.text)
             if report is not None:
-                grade.attendance_percentage, grade.attendance_marks = report
+                (
+                    grade.attendance_percentage,
+                    grade.attendance_marks,
+                    grade.attendance_sessions,
+                ) = report
 
         await asyncio.gather(
             *(_enrich_activity(item) for item in unique_candidates),

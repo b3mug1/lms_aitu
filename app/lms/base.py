@@ -73,6 +73,7 @@ class GradeDTO(BaseModel):
     url: str = ""
     attendance_percentage: float | None = None
     attendance_marks: dict[str, str] | None = None
+    attendance_sessions: dict[str, str] | None = None
 
 
 class LMSSnapshot(BaseModel):
