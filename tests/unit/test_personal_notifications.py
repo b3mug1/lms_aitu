@@ -6,7 +6,7 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
 from app.core.user_sessions import save_user_cookie
-from app.lms.base import CourseDTO, CourseFileDTO, GradeDTO, LMSSnapshot
+from app.lms.base import AssignmentDTO, CourseDTO, CourseFileDTO, GradeDTO, LMSSnapshot
 from app.notifications.personal import sync_personal_accounts
 from app.storage.models import PersonalSyncStateModel
 
@@ -86,3 +86,33 @@ async def test_notifications_are_scoped_and_deduplicated(sample_settings, db_ses
         assert bot.send_message.call_args.kwargs["chat_id"] == 202
         assert "100% → 90%" in bot.send_message.call_args.kwargs["text"]
         assert "Оценка" not in bot.send_message.call_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_items_returning_after_incomplete_snapshot_are_not_announced_again(
+    sample_settings, db_session_factory
+):
+    settings = sample_settings.model_copy(
+        update={"moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    await save_user_cookie(settings, db_session_factory, 101, "cookie_a")
+    baseline = LMSSnapshot(fetched_at=datetime.now(timezone.utc), mode="cookie")
+    assignment = AssignmentDTO(id="assign:42", course_id=1, title="Sources Table")
+    grade = GradeDTO(id="1:42", course_id=1, item_name="Exam", grade_formatted="80")
+    full = baseline.model_copy(update={"assignments": [assignment], "grades": [grade]})
+    incomplete = baseline.model_copy(update={"unavailable_assignment_ids": {assignment.id}})
+    updated_grade = grade.model_copy(update={"grade_formatted": "90"})
+    changed = full.model_copy(update={"grades": [updated_grade]})
+
+    bot = AsyncMock()
+    with patch(
+        "app.lms.client.AutoMoodleClient.fetch_snapshot",
+        side_effect=[baseline, full, incomplete, full, changed],
+    ):
+        for expected in (0, 2, 0, 0, 1):
+            stats = await sync_personal_accounts(settings, db_session_factory, bot)
+            assert stats["failed"] == 0
+            assert stats["sent"] == expected
+
+    assert bot.send_message.call_count == 3
+    assert "Оценка обновлена" in bot.send_message.call_args.kwargs["text"]

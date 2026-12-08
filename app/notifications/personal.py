@@ -143,13 +143,6 @@ async def sync_personal_accounts(
                 reminded = set(json.loads(state.reminders_json))
                 messages: list[str] = []
 
-                for assignment_id in snapshot.unavailable_assignment_ids:
-                    previous_assignments.pop(assignment_id, None)
-                    reminded = {
-                        key for key in reminded
-                        if not key.startswith(f"{assignment_id}:")
-                    }
-
                 for grade in snapshot.grades:
                     if is_attendance_grade(grade):
                         continue
@@ -191,8 +184,9 @@ async def sync_personal_accounts(
                 )
                 messages.extend(attendance_messages)
                 pending = [chunk for message in messages for chunk in split_telegram_message(message)]
-                state.grades_json = json.dumps(grades)
-                state.assignments_json = json.dumps(assignments)
+                # Moodle can omit items from a snapshot and return them on a later poll.
+                state.grades_json = json.dumps(previous_grades | grades)
+                state.assignments_json = json.dumps(previous_assignments | assignments)
                 state.reminders_json = json.dumps(sorted(reminded))
                 state.pending_messages_json = json.dumps(pending)
                 state.last_checked_at = now
