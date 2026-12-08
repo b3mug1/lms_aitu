@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import sys
+from time import monotonic
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -34,6 +35,7 @@ async def _poll_loop(
 ) -> None:
     logger.info("Background poller and session keep-alive started (interval=%ss)", interval_seconds)
     while not stop_event.is_set():
+        next_poll_at = monotonic() + interval_seconds
         # 1. Main owner sync
         try:
             await sync_service.sync_once(trigger="poll")
@@ -66,7 +68,7 @@ async def _poll_loop(
                 logger.exception("Personal account sync loop failed")
 
         try:
-            await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
+            await asyncio.wait_for(stop_event.wait(), timeout=max(0, next_poll_at - monotonic()))
         except TimeoutError:
             continue
 

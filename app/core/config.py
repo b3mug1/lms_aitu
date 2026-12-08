@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     moodle_device_api_url: str | None = None
 
     # Scheduler & Notifications
-    poll_interval_seconds: int = Field(default=300, ge=30)
+    poll_interval_seconds: int = Field(default=60, ge=30)
     timezone: str = "Asia/Almaty"
     deadline_reminder_hours: Annotated[list[int], NoDecode] = Field(
         default_factory=lambda: [120, 72, 48, 24, 12, 3]

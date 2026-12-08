@@ -13,7 +13,7 @@
 На сервере `lms.astanait.edu.kz`:
 - внешние эндпоинты `/login/token.php` и `/webservice/rest/server.php` закрыты `403 Forbidden`, поэтому сервис работает через **веб-сессию (`MoodleWebClient`: внутренний AJAX + HTML-парсинг через `BeautifulSoup4`)**;
 - поддерживаются два способа входа:
-  1. **Через Microsoft / OpenID Connect (`/auth/oidc/`)** — используйте `MOODLE_AUTH_MODE=cookie` и вставьте значение cookie `MoodleSession` в `MOODLE_SESSION_COOKIE` (или обновляйте его прямо в Telegram-боте командой `/setcookie <значение>`). Опрос каждые 5 минут (`POLL_INTERVAL_SECONDS=300`) поддерживает активную сессию, пока бот запущен. Для автоматического повторного входа после истечения Moodle-cookie настройте отдельный профиль браузера по инструкции ниже.
+  1. **Через Microsoft / OpenID Connect (`/auth/oidc/`)** — используйте `MOODLE_AUTH_MODE=cookie` и вставьте значение cookie `MoodleSession` в `MOODLE_SESSION_COOKIE` (или обновляйте его прямо в Telegram-боте командой `/setcookie <значение>`). Опрос каждую минуту (`POLL_INTERVAL_SECONDS=60`) поддерживает активную сессию, пока бот запущен. Для автоматического повторного входа после истечения Moodle-cookie настройте отдельный профиль браузера по инструкции ниже.
   2. **Через логин и пароль Moodle** (если для вашей учётной записи включён локальный вход на `/login/index.php`) — используйте `MOODLE_AUTH_MODE=web` (или `auto`) с `MOODLE_USERNAME` и `MOODLE_PASSWORD`.
 
 ## Быстрый старт (Windows PowerShell)
@@ -113,7 +113,7 @@ The bot uses long polling and keeps active personal sessions alive on each sched
 
 ## Локальный запуск на Windows (SQLite)
 
-Локальный процесс использует SQLite в `data/lms_notifier.db` и опрашивает Moodle согласно `POLL_INTERVAL_SECONDS` (по умолчанию 300 сек):
+Локальный процесс использует SQLite в `data/lms_notifier.db` и опрашивает Moodle согласно `POLL_INTERVAL_SECONDS` (по умолчанию 60 сек):
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.main
