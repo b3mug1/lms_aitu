@@ -88,6 +88,7 @@ MENU_HELP = "Помощь"
 MENU_CONNECT = "Подключить Moodle"
 MENU_CONNECT_DEVICE = "Подключить расширение"
 MENU_DISCONNECT = "Отключить Moodle"
+CHROME_EXTENSION_URL = "https://chromewebstore.google.com/detail/cnhkjobdoollegflkomfmendnmogjbaf?utm_source=item-share-cb"
 
 MAIN_MENU = ReplyKeyboardMarkup(
     keyboard=[
@@ -328,9 +329,11 @@ def create_bot_router(
                 else:
                     text = (
                         "👋 <b>Привет! Я помогу следить за Moodle</b>\n\n"
-                        "Подключите аккаунт, чтобы получать задания, дедлайны и оценки.\n\n"
-                        "Войдите в Moodle и отправьте <code>/connect MoodleSession=ваша_cookie</code> "
-                        "в этом личном чате. Нажмите «Подключить Moodle» для инструкции."
+                        "Подключите Moodle, чтобы получать задания, сроки и оценки.\n\n"
+                        f"<a href=\"{CHROME_EXTENSION_URL}\">Установить расширение для Chrome</a>, "
+                        "войдите в Moodle в этом браузере и нажмите «Подключить расширение» в меню.\n"
+                        "Можно подключиться вручную командой "
+                        "<code>/connect MoodleSession=ваша_cookie</code>."
                     )
                     markup = CONNECT_MENU
                 await message.answer(text, reply_markup=markup)
@@ -366,7 +369,9 @@ def create_bot_router(
             )
             connection_help = (
                 "<b>Подключение Moodle</b>\n"
-                "• Нажмите «Подключить Moodle», чтобы увидеть инструкцию.\n"
+                f"• <a href=\"{CHROME_EXTENSION_URL}\">Установите расширение Chrome</a>, "
+                "войдите в Moodle и нажмите «Подключить расширение» в меню.\n"
+                "• Нажмите «Подключить Moodle», чтобы увидеть инструкцию для ручного подключения.\n"
                 "• Для ручного подключения отправьте в личном чате "
                 "<code>/connect MoodleSession=ваша_cookie</code>. Cookie можно взять в настройках "
                 "cookies браузера. Не отправляйте её в групповой чат.\n"
@@ -493,9 +498,13 @@ def create_bot_router(
             )
             text = (
                 "<b>Подключение Moodle</b>\n\n"
-                "1. Откройте Moodle и войдите в свой аккаунт.\n"
-                "2. В инструментах разработчика браузера (Application → Cookies) найдите MoodleSession.\n"
-                "3. Отправьте боту в этом чате <code>/connect MoodleSession=значение</code>."
+                f"1. <a href=\"{CHROME_EXTENSION_URL}\">Установите расширение из Chrome Web Store</a> "
+                "и войдите в Moodle в этом браузере.\n"
+                "2. Нажмите «Подключить расширение» в меню бота и введите выданный код в расширении.\n\n"
+                "Для ручного подключения без расширения:\n"
+                "Откройте Moodle и войдите в аккаунт. В инструментах разработчика браузера "
+                "(Application → Cookies) найдите MoodleSession и отправьте боту "
+                "<code>/connect MoodleSession=значение</code>."
             )
             await message.answer(text, reply_markup=markup)
             return
@@ -609,7 +618,9 @@ def create_bot_router(
             return
         code = await create_pairing_code(session_factory, message.from_user.id)
         sent_message = await message.answer(
-            "Введите этот одноразовый код в расширении Moodle. Код действует 15 минут.\n"
+            f"<a href=\"{CHROME_EXTENSION_URL}\">Откройте расширение Chrome</a> и введите этот "
+            "одноразовый код. Убедитесь, что в браузере выполнен вход в Moodle.\n"
+            "Код действует 15 минут.\n"
             f"<code>{escape(code)}</code>"
         )
         await save_pairing_message_id(session_factory, message.from_user.id, sent_message.message_id)
