@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from html import escape
-from hashlib import sha256
 import re
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from html import escape
 from time import monotonic
 
 from aiogram import F, Router
@@ -43,8 +43,8 @@ from app.lms.base import (
 from app.lms.client import AutoMoodleClient
 from app.notifications.formatter import (
     format_course_details,
-    format_grades_list,
     format_deadlines_list,
+    format_grades_list,
     format_student_profile_card,
     format_student_profile_lines,
     format_sync_error,
@@ -130,13 +130,7 @@ async def _reply_chunked(
     chunks = split_telegram_message(text)
     for idx, chunk in enumerate(chunks):
         markup = reply_markup if idx == len(chunks) - 1 else None
-        try:
-            await message.answer(chunk, reply_markup=markup)
-        except TelegramBadRequest as exc:
-            if "can't parse entities" in str(exc).lower():
-                await message.answer(chunk, reply_markup=markup, parse_mode=None)
-            else:
-                raise
+        await message.answer(chunk, reply_markup=markup)
 
 
 def _build_courses_keyboard(courses: list[CourseDTO | CourseModel]) -> InlineKeyboardMarkup:
@@ -156,8 +150,8 @@ def _build_course_back_keyboard(course_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="Все предметы", callback_data="courses:list"),
-                InlineKeyboardButton(text="Обновить", callback_data=f"course:{course_id}"),
+                InlineKeyboardButton(text="‹ К списку", callback_data="courses:list"),
+                InlineKeyboardButton(text="↻ Обновить", callback_data=f"course:{course_id}"),
             ]
         ]
     )
@@ -305,6 +299,55 @@ def create_bot_router(
     @router.message(Command("start", "help"))
     @router.message(F.text == MENU_HELP)
     async def cmd_help(message: Message) -> None:
+        if message.text and message.text.split(maxsplit=1)[0] == "/start":
+            if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
+                if (
+                    settings.moodle_cookie_encryption_key is None
+                    and not await _is_authorized_message(message)
+                ):
+                    return
+                connected = bool(
+                    message.from_user
+                    and await user_account_exists(session_factory, message.from_user.id)
+                )
+                if connected:
+                    text = (
+                        "👋 <b>Добро пожаловать!</b>\n\n"
+                        "Moodle подключён. Здесь можно следить за заданиями, сроками и оценками.\n\n"
+                        "Выберите нужный раздел в меню ниже."
+                    )
+                    markup = MAIN_MENU
+                else:
+                    text = (
+                        "👋 <b>Привет! Я помогу следить за Moodle</b>\n\n"
+                        "Подключите аккаунт, чтобы получать задания, дедлайны и оценки.\n\n"
+                        "Войдите в Moodle и отправьте <code>/connect MoodleSession=ваша_cookie</code> "
+                        "в этом личном чате. Нажмите «Подключить Moodle» для инструкции."
+                    )
+                    markup = CONNECT_MENU
+                await message.answer(text, reply_markup=markup)
+                return
+            if not await _is_authorized_message(message):
+                return
+            async with session_factory() as session:
+                repo = LMSRepository(session)
+                state = await repo.get_or_create_sync_state()
+                course_count = len(await repo.list_courses())
+            if state.initialized:
+                text = (
+                    "👋 <b>Добро пожаловать!</b>\n\n"
+                    f"Moodle подключён · предметов: <b>{course_count}</b>\n"
+                    "Бот сообщит о новых заданиях, сроках и оценках.\n\n"
+                    "Выберите действие в меню ниже."
+                )
+            else:
+                text = (
+                    "👋 <b>Привет! Я слежу за Moodle</b>\n\n"
+                    "Нажмите «Проверить Moodle», чтобы загрузить предметы и включить уведомления. "
+                    "В разделе «Предметы» откроются задания и оценки по каждому курсу."
+                )
+            await message.answer(text, reply_markup=MAIN_MENU)
+            return
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
             if settings.moodle_cookie_encryption_key is None:
                 if not await _is_authorized_message(message):

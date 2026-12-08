@@ -14,7 +14,13 @@ from app.scholarship import (
     extract_course_registers,
     total_to_letter_gpa,
 )
-from app.storage.models import AssignmentModel, CourseModel, GradeModel, SyncStateModel, as_utc
+from app.storage.models import (
+    AssignmentModel,
+    CourseModel,
+    GradeModel,
+    SyncStateModel,
+    as_utc,
+)
 
 _MODULE_LABELS = {
     "assign": "Задание",
@@ -25,9 +31,9 @@ _MODULE_LABELS = {
 
 
 def format_new_course_file(course_name: str, item: CourseFileDTO) -> str:
-    lines = ["📎 <b>Новый файл в Moodle</b>", f"Курс: {_esc(course_name)}"]
+    lines = ["📎 <b>Новый файл</b>", f"<b>Курс:</b> {_esc(course_name)}"]
     if item.section_name:
-        lines.append(f"Раздел: {_esc(item.section_name)}")
+        lines.append(f"<b>Раздел:</b> {_esc(item.section_name)}")
     lines.append(_safe_anchor(item.url, item.title or "Открыть файл"))
     return "\n".join(lines)
 
@@ -219,7 +225,7 @@ def format_welcome_message(
 ) -> str:
     user_part = f" ({_esc(snapshot.user_fullname)})" if snapshot.user_fullname else ""
     lines = [
-        f"<b>Moodle подключён</b>{user_part}",
+        f"✅ <b>Moodle подключён</b>{user_part}",
         *format_student_profile_lines(
             snapshot.user_fullname, snapshot.user_group, snapshot.user_barcode
         ),
@@ -235,7 +241,7 @@ def format_welcome_message(
 def format_new_assignment(assignment: AssignmentDTO, tz: ZoneInfo, now: datetime) -> str:
     label = _MODULE_LABELS.get(assignment.module_type, "Активность")
     lines = [
-        f"<b>В Moodle добавлено: {label.lower()}</b>",
+        f"🆕 <b>Новое: {label.lower()}</b>",
         f"<b>Курс:</b> {_esc(assignment.course_name or f'#{assignment.course_id}')}",
         f"<b>Название:</b> {_esc(assignment.title)}",
     ]
@@ -248,7 +254,7 @@ def format_new_assignment(assignment: AssignmentDTO, tz: ZoneInfo, now: datetime
         lines.append("<b>Дедлайн:</b> не указан")
 
     if assignment.description:
-        lines.append(f"<b>Описание:</b> {_esc(assignment.description)}")
+        lines.extend(["", "<b>Описание</b>", f"<blockquote>{_esc(assignment.description)}</blockquote>"])
 
     link = _format_link(assignment.url)
     if link:
@@ -263,7 +269,7 @@ def format_deadline_changed(
     now: datetime,
 ) -> str:
     lines = [
-        "<b>Изменился срок сдачи</b>",
+        "🗓 <b>Изменился срок сдачи</b>",
         f"<b>Курс:</b> {_esc(assignment.course_name or f'#{assignment.course_id}')}",
         f"<b>Задание:</b> {_esc(assignment.title)}",
         f"<b>Было:</b> {format_local_dt(old_due, tz)}",
@@ -289,13 +295,13 @@ def format_deadline_reminder(
     now: datetime,
 ) -> str:
     if threshold_minutes <= 180:
-        header = "<b>СРОЧНЫЙ ДЕДЛАЙН!</b>"
+        header = "🚨 <b>СРОЧНЫЙ ДЕДЛАЙН</b>"
     elif threshold_minutes <= 720:
-        header = "<b>Дедлайн уже скоро!</b>"
+        header = "⏰ <b>Дедлайн уже скоро</b>"
     elif threshold_minutes <= 1440:
-        header = "<b>Напоминание о дедлайне</b>"
+        header = "⏰ <b>Напоминание о дедлайне</b>"
     else:
-        header = "<b>Напоминание о дедлайне</b>"
+        header = "⏰ <b>Напоминание о дедлайне</b>"
 
     threshold_text = format_threshold_label(threshold_minutes)
     due_str = format_local_dt(assignment.due_at, tz)
@@ -341,7 +347,7 @@ def format_attendance_notification(
         "excused": "Уважительная причина",
     }
     lines = [
-        "<b>Отмечена посещаемость</b>",
+        "📋 <b>Обновлена посещаемость</b>",
         f"Курс: {_esc(grade.course_name or f'#{grade.course_id}')}",
     ]
     labels = dict.fromkeys(status_labels.get(status.casefold(), status) for status in statuses)
@@ -371,7 +377,7 @@ def format_grade_notification(
     is_update: bool = False,
     old_grade: str | None = None,
 ) -> str:
-    header = "<b>Оценка обновлена</b>" if is_update else "<b>Выставлена оценка</b>"
+    header = "✏️ <b>Оценка обновлена</b>" if is_update else "🎓 <b>Выставлена оценка</b>"
     score_parts = [_esc(grade.grade_formatted)]
     if grade.grade_max is not None and "/" not in grade.grade_formatted:
         max_str = f"{grade.grade_max:g}"
@@ -391,7 +397,7 @@ def format_grade_notification(
         lines.append(f"<b>Оценка:</b> <b>{score_line}</b>")
 
     if grade.feedback:
-        lines.append(f"<b>Комментарий:</b> {_esc(grade.feedback)}")
+        lines.extend(["", "<b>Комментарий</b>", f"<blockquote>{_esc(grade.feedback)}</blockquote>"])
 
     link = _format_link(grade.url)
     if link:
@@ -407,15 +413,15 @@ def format_deadlines_list(
 ) -> str:
     if not assignments:
         if include_submitted:
-            return "<b>СРОКИ СДАЧИ</b>\nНа ближайший период заданий со сроком сдачи нет."
-        return "<b>СРОКИ СДАЧИ</b>\nБлижайших несданных заданий нет."
+            return "🗓 <b>Сроки сдачи</b>\nНа ближайший период заданий со сроком сдачи нет."
+        return "🗓 <b>Сроки сдачи</b>\nБлижайших несданных заданий нет."
 
     header = (
         "БЛИЖАЙШИЕ СРОКИ СДАЧИ · ВКЛЮЧАЯ СДАННЫЕ"
         if include_submitted
         else "БЛИЖАЙШИЕ СРОКИ СДАЧИ"
     )
-    lines = [f"<b>{header} · {len(assignments)}</b>", ""]
+    lines = [f"🗓 <b>{header} · {len(assignments)}</b>", ""]
     for item in assignments:
         due_dt = as_utc(item.due_at)
         title_html = _safe_anchor(item.url, _display_title(item.title))
@@ -459,7 +465,7 @@ def format_grades_list(grades: list[GradeModel | GradeDTO], tz: ZoneInfo) -> str
         by_course.setdefault(item.course_name or "Без названия предмета", []).append(item)
 
     now = datetime.now(tz)
-    lines = ["<b>ПОСЛЕДНИЕ ОЦЕНКИ</b>", ""]
+    lines = ["🎓 <b>Последние оценки</b>", ""]
     for course_name, items in by_course.items():
         lines.append(f"<b>{_esc(course_name)}</b>")
         for item in items:
@@ -560,7 +566,7 @@ def format_course_details(
     course_name = course_name.strip()
     teacher_name = teacher_name.strip()
     course_title = _safe_anchor(course.url, course_name)
-    lines = [f"<b>{course_title}</b>"]
+    lines = [f"📚 <b>{course_title}</b>"]
     if separator and teacher_name:
         lines.append(f"Преподаватель: {_esc(teacher_name)}")
 
@@ -617,9 +623,9 @@ def format_course_details(
 
     if active_assigns or past_assigns:
         if active_assigns:
-            lines.append(f"<b>ЗАДАНИЯ · активны {len(active_assigns)}</b>")
+            lines.append(f"📝 <b>ЗАДАНИЯ · активны {len(active_assigns)}</b>")
         else:
-            lines.append("<b>ЗАДАНИЯ</b> · активных нет")
+            lines.append("📝 <b>ЗАДАНИЯ</b> · активных нет")
         for item in sorted(active_assigns, key=_active_sort_key):
             due = as_utc(item.due_at)
             title_html = _safe_anchor(item.url, _display_title(item.title))
@@ -652,7 +658,7 @@ def format_course_details(
                 )
             )
     else:
-        lines.append("<b>ЗАДАНИЯ</b> · не найдены")
+        lines.append("📝 <b>ЗАДАНИЯ</b> · не найдены")
 
     return "\n".join(lines)
 
@@ -674,7 +680,7 @@ def format_sync_status(state: SyncStateModel | None, tz: ZoneInfo) -> str:
 
     status_line = "Работает штатно" if state.consecutive_errors == 0 else f"Ошибок подряд: {state.consecutive_errors}"
     lines = [
-        "<b>Состояние подключения</b>",
+        "⚙️ <b>Состояние подключения</b>",
         f"<b>Состояние:</b> {status_line}",
         f"<b>Режим Moodle:</b> <code>{_esc(state.active_mode or 'не определён')}</code>",
         f"<b>Последняя проверка:</b> {format_local_dt(state.last_sync_at, tz)}",
@@ -707,7 +713,8 @@ def format_sync_error(error: str | None) -> str:
             "и отправьте этому боту в личном чате <code>/setcookie</code> без значения. "
             "Для автоматического входа через Microsoft настройте SSO-профиль на компьютере бота."
         )
-    return f"<code>{_esc((error or 'Неизвестная ошибка')[:300])}</code>"
+    # Technical details stay in server logs; Telegram users get a safe next step.
+    return "Не удалось связаться с Moodle. Проверьте подключение и повторите попытку позже."
 
 
 def split_telegram_message(text: str, limit: int = 4000) -> list[str]:
