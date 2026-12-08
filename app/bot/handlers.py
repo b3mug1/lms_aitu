@@ -21,9 +21,14 @@ from aiogram.types import (
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.bot.activity import ActivityTrackingMiddleware
 from app.core.config import Settings
 from app.core.keep_alive import build_session_expired_prompt
-from app.core.moodle_devices import create_pairing_code, has_paired_device, save_pairing_message_id
+from app.core.moodle_devices import (
+    create_pairing_code,
+    has_paired_device,
+    save_pairing_message_id,
+)
 from app.core.user_sessions import (
     UserSessionError,
     delete_user_account,
@@ -166,6 +171,9 @@ def create_bot_router(
 ) -> Router:
     """Create aiogram Router restricted to the configured Telegram chat."""
     router = Router(name="moodle_notifier")
+    activity_middleware = ActivityTrackingMiddleware(session_factory)
+    router.message.outer_middleware(activity_middleware)
+    router.callback_query.outer_middleware(activity_middleware)
 
     async def _is_authorized_message(message: Message) -> bool:
         if message.chat.id == settings.telegram_chat_id:

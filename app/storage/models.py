@@ -3,10 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
-    BigInteger,
     Integer,
     String,
     Text,
@@ -144,6 +144,17 @@ class MoodleUserAccountModel(Base):
     expired_notified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )
+
+
+class TelegramUserActivityModel(Base):
+    """Most recent private-chat interaction used for aggregate live activity."""
+
+    __tablename__ = "telegram_user_activity"
+
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    last_activity_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
     )
 
 

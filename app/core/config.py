@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     telegram_chat_id: int
     telegram_webhook_secret: SecretStr | None = None
     cron_secret: SecretStr | None = None
+    dashboard_token: SecretStr | None = None
 
     # Moodle
     moodle_base_url: str

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict, deque
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 import json
 import re
-from secrets import token_urlsafe
+from collections import defaultdict, deque
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from secrets import compare_digest, token_urlsafe
 from time import monotonic
 from typing import Annotated
 
@@ -14,22 +15,31 @@ import httpx
 from bs4 import BeautifulSoup
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
 from app.core.moodle_devices import device_digest
 from app.core.user_sessions import encrypt_cookie, is_valid_cookie_format
 from app.lms.moodle_web import extract_sesskey, is_login_page
-from app.storage.models import MoodleDeviceModel, MoodleUserAccountModel, PersonalSyncStateModel, as_utc
+from app.storage.models import (
+    MoodleDeviceModel,
+    MoodleUserAccountModel,
+    PersonalSyncStateModel,
+    TelegramUserActivityModel,
+    as_utc,
+)
 
 _MAX_REQUEST_BODY_BYTES = 8192
 _MAX_MOODLE_HTML_BYTES = 2_000_000
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX_REQUESTS = 30
 _RATE_LIMIT_MAX_TOKEN_REQUESTS = 12
+_ACTIVITY_WINDOW = timedelta(minutes=5)
+_DASHBOARD_ASSETS = Path(__file__).parent / "web"
 
 
 class _SlidingWindowLimiter:
@@ -161,11 +171,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        resp.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self'; img-src 'self'; form-action 'self'; "
+            "base-uri 'none'; frame-ancestors 'none'",
+        )
         return resp
 
     @api.exception_handler(RequestValidationError)
     async def invalid_request(_request, _error):
         return JSONResponse({"detail": "Invalid request"}, status_code=422)
+
+    api.mount(
+        "/admin/assets",
+        StaticFiles(directory=_DASHBOARD_ASSETS),
+        name="dashboard-assets",
+    )
+
+    def authorize_dashboard(authorization: str | None) -> None:
+        expected = settings.dashboard_token.get_secret_value() if settings.dashboard_token else ""
+        supplied = authorization or ""
+        if not expected:
+            raise HTTPException(status_code=404, detail="Not found")
+        if not compare_digest(
+            supplied.encode("utf-8"), f"Bearer {expected}".encode("utf-8")
+        ):
+            raise HTTPException(status_code=401, detail="Invalid dashboard token")
+
+    @api.get("/admin", include_in_schema=False)
+    async def dashboard_page() -> FileResponse:
+        if settings.dashboard_token is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        return FileResponse(_DASHBOARD_ASSETS / "dashboard.html")
+
+    @api.get("/admin/api/metrics", include_in_schema=False)
+    async def dashboard_metrics(
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        now = datetime.now(timezone.utc)
+        async with factory() as session:
+            active_users = await session.scalar(
+                select(func.count())
+                .select_from(TelegramUserActivityModel)
+                .where(TelegramUserActivityModel.last_activity_at >= now - _ACTIVITY_WINDOW)
+            )
+            connected_accounts = await session.scalar(
+                select(func.count()).select_from(MoodleUserAccountModel)
+            )
+        return JSONResponse(
+            {
+                "active_users": int(active_users or 0),
+                "connected_accounts": int(connected_accounts or 0),
+                "activity_window_seconds": int(_ACTIVITY_WINDOW.total_seconds()),
+                "updated_at": now.isoformat(),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def persist(payload: SessionUpdate, authorization: str, pairing: bool) -> str | None:
         match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", authorization)

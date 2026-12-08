@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from aiogram import BaseMiddleware
+from aiogram.types import CallbackQuery, Message, TelegramObject
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.storage.models import TelegramUserActivityModel
+
+logger = logging.getLogger(__name__)
+
+
+class ActivityTrackingMiddleware(BaseMiddleware):
+    """Record private user interactions without storing message contents."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = getattr(event, "from_user", None)
+        if user is not None and not user.is_bot and self._is_private_interaction(event):
+            try:
+                await self._record(int(user.id))
+            except Exception:
+                # Metrics must never block a user's bot interaction.
+                logger.exception("Failed to record Telegram activity")
+        return await handler(event, data)
+
+    @staticmethod
+    def _is_private_interaction(event: TelegramObject) -> bool:
+        if isinstance(event, Message):
+            return event.chat.type == "private"
+        if isinstance(event, CallbackQuery):
+            message = event.message
+            return isinstance(message, Message) and message.chat.type == "private"
+        return False
+
+    async def _record(self, telegram_user_id: int) -> None:
+        now = datetime.now(UTC)
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(TelegramUserActivityModel)
+                .where(TelegramUserActivityModel.telegram_user_id == telegram_user_id)
+                .values(last_activity_at=now)
+            )
+            if not result.rowcount:
+                session.add(
+                    TelegramUserActivityModel(
+                        telegram_user_id=telegram_user_id,
+                        last_activity_at=now,
+                    )
+                )
+            try:
+                await session.commit()
+            except IntegrityError:
+                # Two first-time updates for one user may race to insert the row.
+                await session.rollback()
+                await session.execute(
+                    update(TelegramUserActivityModel)
+                    .where(TelegramUserActivityModel.telegram_user_id == telegram_user_id)
+                    .values(last_activity_at=now)
+                )
+                await session.commit()

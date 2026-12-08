@@ -138,8 +138,17 @@ python -m uvicorn app.moodle_device_api:create_app --factory --host 127.0.0.1 --
 ```
 
 Run the API as a separate service behind your existing HTTPS reverse proxy and restart the Telegram bot
-after setting the environment. Forward only `POST /v1/pair` and `POST /v1/session` to the API, stripping the
-public prefix if used. Configure a small request body limit and rate limiting at the proxy.
+after setting the environment. Forward `POST /v1/pair`, `POST /v1/session`, and `/admin` to the API,
+stripping the public prefix if used. Configure a small request body limit and rate limiting at the proxy.
+
+### Live activity dashboard
+
+Set a private `DASHBOARD_TOKEN` on the server to enable the owner dashboard. Keep it out of source control;
+without the token, the dashboard routes return 404. Open `/admin` on the public device API HTTPS origin and
+enter the token. The page refreshes every 10 seconds and counts distinct private-chat users who sent a message
+or pressed a bot button in the last five minutes. It also shows the number of connected personal Moodle accounts.
+The bot stores only each user's Telegram ID and last interaction time for this metric; message contents and
+user names are not stored or shown by the dashboard.
 
 Pairing codes expire after 15 minutes. Use `/disconnect` in a private chat with the bot to revoke a
 paired device and remove its stored Moodle session.
