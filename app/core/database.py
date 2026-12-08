@@ -80,3 +80,10 @@ async def init_db(engine: AsyncEngine) -> None:
                     await conn.execute(
                         text(f"ALTER TABLE {table_name} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{{}}'")
                     )
+        device_columns = await conn.run_sync(
+            lambda sync_conn: {
+                column["name"] for column in inspect(sync_conn).get_columns("moodle_devices")
+            }
+        )
+        if "pairing_message_id" not in device_columns:
+            await conn.execute(text("ALTER TABLE moodle_devices ADD COLUMN pairing_message_id BIGINT"))

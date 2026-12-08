@@ -22,7 +22,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.moodle_devices import create_pairing_code
+from app.core.moodle_devices import create_pairing_code, save_pairing_message_id
 from app.core.user_sessions import (
     UserSessionError,
     delete_user_account,
@@ -557,10 +557,11 @@ def create_bot_router(
             await message.answer("Автоподключение расширения пока не настроено на сервере.")
             return
         code = await create_pairing_code(session_factory, message.from_user.id)
-        await message.answer(
+        sent_message = await message.answer(
             "Введите этот одноразовый код в расширении Moodle. Код действует 15 минут.\n"
             f"<code>{escape(code)}</code>"
         )
+        await save_pairing_message_id(session_factory, message.from_user.id, sent_message.message_id)
 
     @router.message(Command("disconnect"))
     @router.message(F.text == MENU_DISCONNECT)

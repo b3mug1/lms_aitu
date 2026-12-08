@@ -153,6 +153,7 @@ class MoodleDeviceModel(Base):
     telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     pairing_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     pairing_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    pairing_message_id: Mapped[int | None] = mapped_column(BigInteger)
     device_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     moodle_user_id: Mapped[int | None] = mapped_column(BigInteger)
 

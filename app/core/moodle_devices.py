@@ -24,4 +24,14 @@ async def create_pairing_code(
             session.add(device)
         device.pairing_hash = device_digest(code)
         device.pairing_expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+        device.pairing_message_id = None
     return code
+
+
+async def save_pairing_message_id(
+    factory: async_sessionmaker[AsyncSession], telegram_user_id: int, message_id: int
+) -> None:
+    async with factory.begin() as session:
+        device = await session.get(MoodleDeviceModel, telegram_user_id, with_for_update=True)
+        if device is not None and device.pairing_hash is not None:
+            device.pairing_message_id = message_id

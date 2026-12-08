@@ -103,6 +103,20 @@ async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, s
     raise HTTPException(422, "Moodle account could not be verified")
 
 
+async def delete_pairing_message(settings: Settings, telegram_user_id: int, message_id: int) -> None:
+    """Best-effort removal of the one-time code after a successful pairing."""
+    token = settings.telegram_bot_token.get_secret_value()
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            await client.post(
+                f"https://api.telegram.org/bot{token}/deleteMessage",
+                json={"chat_id": telegram_user_id, "message_id": message_id},
+            )
+    except httpx.HTTPError:
+        # Pairing has already succeeded; a Telegram outage must not undo it.
+        return
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     if not settings.moodle_device_api_url or not settings.moodle_cookie_encryption_key:
@@ -174,12 +188,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, "Sign in to the originally paired Moodle account")
 
         token = token_urlsafe(32) if pairing else None
+        pairing_message_id = device.pairing_message_id
         async with factory.begin() as session:
             stmt = update(MoodleDeviceModel).where(key == digest)
             if token is not None:
                 stmt = stmt.where(MoodleDeviceModel.pairing_expires_at > datetime.now(timezone.utc))
                 stmt = stmt.values(
-                    pairing_hash=None, pairing_expires_at=None,
+                    pairing_hash=None, pairing_expires_at=None, pairing_message_id=None,
                     device_hash=device_digest(token), moodle_user_id=moodle_user_id,
                 )
             else:
@@ -201,6 +216,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     state = await session.get(PersonalSyncStateModel, device.telegram_user_id)
                     if state is not None:
                         await session.delete(state)
+        if pairing and pairing_message_id is not None:
+            await delete_pairing_message(settings, device.telegram_user_id, pairing_message_id)
         return token
 
     @api.post("/v1/pair")
