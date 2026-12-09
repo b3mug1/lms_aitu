@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 from app.lms.base import GradeDTO
 from app.scholarship import (
@@ -10,6 +12,7 @@ from app.scholarship import (
     effective_final_for_scholarship,
     extract_course_registers,
     format_courses_scholarship_summary,
+    format_manual_full_grade,
     format_manual_scholarship,
 )
 
@@ -205,3 +208,90 @@ def test_analyze_course_scholarship_admission_hard_block() -> None:
     summary = format_courses_scholarship_summary([analysis])
     assert "Не допущен" in summary
     assert "нужно от" not in summary  # scholarship calculation is hidden
+
+
+def test_manual_scholarship_enforces_admission_and_enhanced_90_tier() -> None:
+    blocked_rk = format_manual_scholarship(analyze_scholarship(20.0, 80.0))
+    assert "Не допущен" in blocked_rk
+    assert "летник" in blocked_rk.lower()
+    assert "РК Midterm 20 &lt; 25" in blocked_rk
+
+    blocked_avg = format_manual_scholarship(analyze_scholarship(40.0, 45.0))
+    assert "Не допущен" in blocked_avg
+    assert "Register Term 42.5 &lt; 50" in blocked_avg
+
+    achievable_90 = format_manual_scholarship(analyze_scholarship(90.0, 90.0))
+    assert "от 50" in achievable_90
+    assert "Повышенная стипендия (90+, A-):</b> от <b>90</b>" in achievable_90
+
+
+def test_manual_full_grade_all_aitu_verdicts() -> None:
+    assert "не допущен" in format_manual_full_grade(22.0, 80.0, 90.0).lower()
+    assert "не допущен" in format_manual_full_grade(40.0, 45.0, 90.0).lower()
+    assert "финал ниже 25" in format_manual_full_grade(70.0, 75.0, 20.0).lower()
+    assert "пересдача финала" in format_manual_full_grade(80.0, 80.0, 35.0).lower()
+    assert "стипендия потеряна" in format_manual_full_grade(45.0, 55.0, 50.0).lower()  # 50.00 exact pass
+    assert "стипендия потеряна" in format_manual_full_grade(60.0, 65.0, 60.0).lower()
+    assert "стипендия сохранена" in format_manual_full_grade(75.0, 80.0, 75.0).lower()
+    assert "повышенная стипендия" in format_manual_full_grade(90.0, 92.0, 95.0).lower()
+
+
+def test_zero_grades_and_completed_total_below_50() -> None:
+    ts = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+
+    # Real 0 on Midterm when Endterm is posted -> blocked admission (letnik)
+    zero_mid = analyze_course_scholarship(
+        1,
+        "Math",
+        [
+            GradeDTO(id="1", course_id=1, item_name="Register Midterm", grade_raw=0.0, grade_formatted="0.00"),
+            GradeDTO(id="2", course_id=1, item_name="Register Endterm", grade_raw=80.0, grade_formatted="80.00"),
+        ],
+    )
+    assert "Не допущен" in zero_mid.status_text
+    assert zero_mid.verdict == "summer"
+
+    # Real graded 0 on Final (graded_at present) -> summer retake
+    zero_final_real = analyze_course_scholarship(
+        2,
+        "Physics",
+        [
+            GradeDTO(id="1", course_id=2, item_name="Register Midterm", grade_raw=80.0, grade_formatted="80.00"),
+            GradeDTO(id="2", course_id=2, item_name="Register Endterm", grade_raw=80.0, grade_formatted="80.00"),
+            GradeDTO(id="3", course_id=2, item_name="Register Final", grade_raw=0.0, grade_formatted="0.00", graded_at=ts),
+        ],
+    )
+    assert "Летник" in zero_final_real.status_text
+    assert zero_final_real.verdict == "summer"
+
+    # Unposted placeholder 0.00 on Final (no graded_at) -> still pre-final forecast
+    zero_final_placeholder = analyze_course_scholarship(
+        3,
+        "OOP",
+        [
+            GradeDTO(id="1", course_id=3, item_name="Register Midterm", grade_raw=90.0, grade_formatted="90.00"),
+            GradeDTO(id="2", course_id=3, item_name="Register Endterm", grade_raw=90.0, grade_formatted="90.00"),
+            GradeDTO(id="3", course_id=3, item_name="Register Final", grade_raw=0.0, grade_formatted="0.00"),
+            GradeDTO(id="4", course_id=3, item_name="Register Total", grade_raw=54.0, grade_formatted="54.00"),
+        ],
+    )
+    assert zero_final_placeholder.final_exam is None
+    assert "На финале нужно от 50" in zero_final_placeholder.status_text
+
+    # Total < 50 despite final >= 50 -> summer retake (not just "below 70")
+    low_total_completed = analyze_course_scholarship(
+        4,
+        "Algorithms",
+        [
+            GradeDTO(id="1", course_id=4, item_name="Register Midterm", grade_raw=40.0, grade_formatted="40.00"),
+            GradeDTO(id="2", course_id=4, item_name="Register Endterm", grade_raw=60.0, grade_formatted="60.00"),
+            GradeDTO(id="3", course_id=4, item_name="Register Final", grade_raw=50.0, grade_formatted="50.00"),
+            GradeDTO(id="4", course_id=4, item_name="Register Total", grade_raw=49.0, grade_formatted="49.00"),
+        ],
+    )
+    assert "Летник" in low_total_completed.status_text
+    assert low_total_completed.verdict == "summer"
+
+    summary = format_courses_scholarship_summary([zero_final_placeholder, low_total_completed])
+    assert "Для повышенной стипендии (90+)" in summary
+    assert "Есть предмет с летником" in summary

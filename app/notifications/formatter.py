@@ -800,9 +800,15 @@ def _format_course_outcome(
         return lines
 
     current_points = (midterm * 0.3) + (endterm * 0.3)
-    if final_exam is not None and final_exam > 0:
-        total = course_total if course_total is not None else current_points + final_exam * 0.4
+    if final_exam is not None:
+        total = (
+            course_total
+            if (course_total is not None and (course_total > 0 or final_exam == 0.0))
+            else current_points + final_exam * 0.4
+        )
         outcome = classify_final_exam_outcome(final_exam)
+        if outcome == "сдан" and total < 50.0:
+            outcome = "летник"
         outcome_map = {
             "kk": {"сдан": "тапсырылды", "пересдача": "қайта тапсыру", "летник": "жазғы семестр"},
             "ru": {"сдан": "сдан", "пересдача": "пересдача", "летник": "летник"},
@@ -821,15 +827,21 @@ def _format_course_outcome(
     pass_total = current_points + pass_final * 0.4
     letter_pass, _ = total_to_letter_gpa(pass_total)
     sch_final = effective_final_for_scholarship((70.0 - current_points) / 0.4)
+    sch90_final = effective_final_for_scholarship((90.0 - current_points) / 0.4)
 
     if norm == "kk":
         lines.append(f"  • Жиналды: {current_points:.1f} / 60")
         if sch_final <= 100.0:
             letter_sch, _ = total_to_letter_gpa(70.0)
+            sch90_suffix = (
+                f" · {math.ceil(sch90_final)}+ — жоғары шәкіртақы (90, A-)"
+                if sch90_final <= 100.0
+                else ""
+            )
             lines.append(
                 f"  • Финалда: {math.ceil(pass_final)}+ — өту"
                 f" (қорытынды {pass_total:.1f}, {letter_pass})"
-                f" · {math.ceil(sch_final)}+ — шәкіртақы (70, {letter_sch})"
+                f" · {math.ceil(sch_final)}+ — шәкіртақы (70, {letter_sch}){sch90_suffix}"
             )
         else:
             lines.append(
@@ -843,10 +855,15 @@ def _format_course_outcome(
         lines.append(f"  • Earned: {current_points:.1f} / 60")
         if sch_final <= 100.0:
             letter_sch, _ = total_to_letter_gpa(70.0)
+            sch90_suffix = (
+                f" · {math.ceil(sch90_final)}+ for enhanced (90, A-)"
+                if sch90_final <= 100.0
+                else ""
+            )
             lines.append(
                 f"  • Final needed: {math.ceil(pass_final)}+ to pass"
                 f" (total {pass_total:.1f}, {letter_pass})"
-                f" · {math.ceil(sch_final)}+ for scholarship (70, {letter_sch})"
+                f" · {math.ceil(sch_final)}+ for scholarship (70, {letter_sch}){sch90_suffix}"
             )
         else:
             lines.append(
@@ -859,10 +876,15 @@ def _format_course_outcome(
     lines.append(f"  • Набрано: {current_points:.1f} / 60")
     if sch_final <= 100.0:
         letter_sch, _ = total_to_letter_gpa(70.0)
+        sch90_suffix = (
+            f" · от {math.ceil(sch90_final)} — повышенная (90, A-)"
+            if sch90_final <= 100.0
+            else ""
+        )
         lines.append(
             f"  • На финале: от {math.ceil(pass_final)} — сдача"
             f" (итог {pass_total:.1f}, {letter_pass})"
-            f" · от {math.ceil(sch_final)} — стипендия (итог 70, {letter_sch})"
+            f" · от {math.ceil(sch_final)} — стипендия (итог 70, {letter_sch}){sch90_suffix}"
         )
     else:
         lines.append(

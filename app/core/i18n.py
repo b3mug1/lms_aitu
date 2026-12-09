@@ -619,9 +619,24 @@ _STRINGS: dict[str, dict[Language, str]] = {
         "en": "<b>Invalid values</b>\n\nScores must be between 0 and 100. Example: <code>/scholarship 75 80</code>",
     },
     "scholarship_usage": {
-        "kk": "<b>Шәкіртақыны қолмен есептеу</b>\n\nMidterm және Endterm балдарын бос орын арқылы енгізіңіз:\n<code>/scholarship [midterm] [endterm]</code>\nМысалы: <code>/scholarship 75 80</code>",
-        "ru": "<b>Ручной расчёт стипендии</b>\n\nУкажите баллы Midterm и Endterm через пробел:\n<code>/scholarship [midterm] [endterm]</code>\nПример: <code>/scholarship 75 80</code>",
-        "en": "<b>Manual scholarship calculation</b>\n\nProvide Midterm and Endterm scores separated by a space:\n<code>/scholarship [midterm] [endterm]</code>\nExample: <code>/scholarship 75 80</code>",
+        "kk": (
+            "<b>Шәкіртақыны қолмен есептеу</b>\n\n"
+            "Финалға дейінгі болжам:\n<code>/scholarship [midterm] [endterm]</code>\n"
+            "Қорытынды бағамен есептеу:\n<code>/scholarship [midterm] [endterm] [final]</code>\n"
+            "Мысалы: <code>/scholarship 75 80</code> немесе <code>/scholarship 75 80 85</code>"
+        ),
+        "ru": (
+            "<b>Ручной расчёт стипендии</b>\n\n"
+            "Прогноз перед финалом:\n<code>/scholarship [midterm] [endterm]</code>\n"
+            "Итоговый расчёт с финалом:\n<code>/scholarship [midterm] [endterm] [final]</code>\n"
+            "Пример: <code>/scholarship 75 80</code> или <code>/scholarship 75 80 85</code>"
+        ),
+        "en": (
+            "<b>Manual scholarship calculation</b>\n\n"
+            "Pre-final forecast:\n<code>/scholarship [midterm] [endterm]</code>\n"
+            "Complete calculation with final:\n<code>/scholarship [midterm] [endterm] [final]</code>\n"
+            "Example: <code>/scholarship 75 80</code> or <code>/scholarship 75 80 85</code>"
+        ),
     },
 }
 

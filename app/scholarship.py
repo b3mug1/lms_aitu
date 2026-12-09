@@ -117,6 +117,18 @@ class CourseScholarshipAnalysis:
     has_full_term: bool
     result: ManualScholarshipResult | None
     status_text: str
+    verdict: str = "pending"  # pending | summer | retake | no_scholarship | scholarship | high_scholarship
+
+
+@dataclass(frozen=True)
+class CourseRegisterSnapshot:
+    midterm: float | None
+    endterm: float | None
+    final_exam: float | None
+    course_total: float | None
+    midterm_posted: bool
+    endterm_posted: bool
+    final_posted: bool
 
 
 def classify_final_exam_outcome(score: float) -> str:
@@ -205,14 +217,17 @@ def analyze_scholarship(midterm: float, endterm: float) -> ManualScholarshipResu
     )
 
 
-def extract_course_registers(
+def extract_course_register_details(
     grades: Sequence[GradeDTO | GradeModel],
-) -> tuple[float | None, float | None, float | None, float | None]:
-    """Extract (midterm, endterm, final_exam, course_total) from Moodle grades."""
+) -> CourseRegisterSnapshot:
+    """Extract register scores plus explicit posted/graded status distinguishing real 0 from placeholders."""
     midterm: float | None = None
     endterm: float | None = None
     final_exam: float | None = None
     course_total: float | None = None
+    mid_ts = False
+    end_ts = False
+    final_ts = False
 
     # Priority 1: Exact "Register" gradebook items
     for g in grades:
@@ -220,12 +235,16 @@ def extract_course_registers(
         val = float(g.grade_raw) if g.grade_raw is not None else None
         if val is None:
             continue
+        has_ts = getattr(g, "graded_at", None) is not None
         if "register midterm" in name:
             midterm = val
+            mid_ts = mid_ts or has_ts
         elif "register endterm" in name:
             endterm = val
+            end_ts = end_ts or has_ts
         elif "register final" in name:
             final_exam = val
+            final_ts = final_ts or has_ts
         elif "register(not to edit) total" in name or "register total" in name:
             course_total = val
 
@@ -244,7 +263,32 @@ def extract_course_registers(
         if (course_total is None or course_total == 0.0) and "total" in name and "register" not in name:
             course_total = val
 
-    return midterm, endterm, final_exam, course_total
+    any_nonzero = any(v is not None and v > 0 for v in (midterm, endterm, final_exam, course_total))
+    midterm_posted = midterm is not None and (midterm > 0 or mid_ts or (endterm is not None and endterm > 0))
+    endterm_posted = endterm is not None and (endterm > 0 or end_ts or (final_exam is not None and final_exam > 0))
+    # Final=0 is a Moodle pre-exam placeholder unless graded_at is set or final > 0.
+    final_posted = final_exam is not None and (final_exam > 0 or final_ts)
+    if midterm == 0.0 and endterm == 0.0 and not (mid_ts or end_ts) and not any_nonzero:
+        midterm_posted = False
+        endterm_posted = False
+
+    return CourseRegisterSnapshot(
+        midterm=midterm if midterm_posted else None,
+        endterm=endterm if endterm_posted else None,
+        final_exam=final_exam if final_posted else None,
+        course_total=course_total,
+        midterm_posted=midterm_posted,
+        endterm_posted=endterm_posted,
+        final_posted=final_posted,
+    )
+
+
+def extract_course_registers(
+    grades: Sequence[GradeDTO | GradeModel],
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """Extract (midterm, endterm, final_exam, course_total) from Moodle grades."""
+    snap = extract_course_register_details(grades)
+    return snap.midterm, snap.endterm, snap.final_exam, snap.course_total
 
 
 def analyze_course_scholarship(
@@ -253,62 +297,26 @@ def analyze_course_scholarship(
     grades: Sequence[GradeDTO | GradeModel],
     lang: str = "ru",
 ) -> CourseScholarshipAnalysis:
-    """Analyze scholarship requirement for a single course."""
+    """Analyze scholarship requirement and summer-retake/admission gates for a single course."""
     norm = normalize_language(lang)
-    midterm, endterm, final_exam, total = extract_course_registers(grades)
+    snap = extract_course_register_details(grades)
+    midterm = snap.midterm
+    endterm = snap.endterm
+    final_exam = snap.final_exam
+    total = snap.course_total
 
-    # Check if course already completed
-    if total is not None and total > 0 and final_exam is not None and final_exam > 0:
-        outcome = classify_final_exam_outcome(final_exam)
-        if outcome == "летник":
-            status = {
-                "kk": f"<b>Жазғы семестр</b> · финал {final_exam:.1f} · қорытынды {total:.1f}",
-                "ru": f"<b>Летник</b> · финал {final_exam:.1f} · итог {total:.1f}",
-                "en": f"<b>Summer retake</b> · final {final_exam:.1f} · total {total:.1f}",
-            }[norm]
-        elif outcome == "пересдача":
-            status = {
-                "kk": f"<b>Қайта тапсыру</b> · финал {final_exam:.1f} · қорытынды {total:.1f}",
-                "ru": f"<b>Пересдача</b> · финал {final_exam:.1f} · итог {total:.1f}",
-                "en": f"<b>Retake</b> · final {final_exam:.1f} · total {total:.1f}",
-            }[norm]
-        elif total >= 70.0:
-            status = {
-                "kk": f"<b>Тапсырылды</b> · қорытынды {total:.2f} · финал {final_exam:.2f}",
-                "ru": f"<b>Сдан</b> · итог {total:.2f} · финал {final_exam:.2f}",
-                "en": f"<b>Passed</b> · total {total:.2f} · final {final_exam:.2f}",
-            }[norm]
-        else:
-            status = {
-                "kk": f"<b>Қорытынды 70-тен төмен</b> · қорытынды {total:.2f} · финал {final_exam:.2f}",
-                "ru": f"<b>Итог ниже 70</b> · итог {total:.2f} · финал {final_exam:.2f}",
-                "en": f"<b>Total below 70</b> · total {total:.2f} · final {final_exam:.2f}",
-            }[norm]
-
-        return CourseScholarshipAnalysis(
-            course_id=course_id,
-            course_name=course_name,
-            midterm=midterm,
-            endterm=endterm,
-            final_exam=final_exam,
-            current_total=total,
-            has_full_term=True,
-            result=analyze_scholarship(midterm or 0.0, endterm or 0.0)
-            if (midterm and endterm)
-            else None,
-            status_text=status,
+    # 1. Check RK1/RK2 admission gate FIRST whenever at least one RK is posted
+    if snap.midterm_posted or snap.endterm_posted:
+        admission = check_admission(
+            midterm if snap.midterm_posted else None,
+            endterm if snap.endterm_posted else None,
         )
-
-    # In progress
-    if midterm is not None and midterm > 0 and endterm is not None and endterm > 0:
-        admission = check_admission(midterm, endterm)
         if not admission.admitted:
             prefix = {
                 "kk": "<b>Емтиханға рұқсат жоқ — жазғы семестр</b> · ",
                 "ru": "<b>Не допущен к экзамену — летник</b> · ",
                 "en": "<b>Not admitted to exam — summer retake</b> · ",
             }[norm]
-            status = prefix + escape("; ".join(admission.problems))
             return CourseScholarshipAnalysis(
                 course_id=course_id,
                 course_name=course_name,
@@ -318,8 +326,83 @@ def analyze_course_scholarship(
                 current_total=total,
                 has_full_term=True,
                 result=None,
-                status_text=status,
+                status_text=prefix + escape("; ".join(admission.problems)),
+                verdict="summer",
             )
+
+    # 2. Course has a graded final exam
+    if snap.final_posted and final_exam is not None:
+        effective_total = (
+            total
+            if total is not None and (total > 0 or final_exam == 0.0)
+            else round(
+                (midterm or 0.0) * 0.3 + (endterm or 0.0) * 0.3 + final_exam * 0.4,
+                2,
+            )
+        )
+        outcome = classify_final_exam_outcome(final_exam)
+        if outcome == "летник":
+            status = {
+                "kk": f"<b>Жазғы семестр</b> · финал {final_exam:.1f} · қорытынды {effective_total:.1f}",
+                "ru": f"<b>Летник</b> · финал {final_exam:.1f} · итог {effective_total:.1f}",
+                "en": f"<b>Summer retake</b> · final {final_exam:.1f} · total {effective_total:.1f}",
+            }[norm]
+            verdict = "summer"
+        elif outcome == "пересдача":
+            status = {
+                "kk": f"<b>Қайта тапсыру (FX)</b> · финал {final_exam:.1f} · қорытынды {effective_total:.1f}",
+                "ru": f"<b>Пересдача (FX)</b> · финал {final_exam:.1f} · итог {effective_total:.1f}",
+                "en": f"<b>Retake (FX)</b> · final {final_exam:.1f} · total {effective_total:.1f}",
+            }[norm]
+            verdict = "retake"
+        elif effective_total < 50.0:
+            status = {
+                "kk": f"<b>Жазғы семестр (қорытынды &lt; 50)</b> · қорытынды {effective_total:.2f} · финал {final_exam:.2f}",
+                "ru": f"<b>Летник (итог &lt; 50)</b> · итог {effective_total:.2f} · финал {final_exam:.2f}",
+                "en": f"<b>Summer retake (total &lt; 50)</b> · total {effective_total:.2f} · final {final_exam:.2f}",
+            }[norm]
+            verdict = "summer"
+        elif effective_total >= 90.0:
+            status = {
+                "kk": f"<b>Жоғары шәкіртақы (90+)</b> · қорытынды {effective_total:.2f} · финал {final_exam:.2f}",
+                "ru": f"<b>Повышенная стипендия (90+)</b> · итог {effective_total:.2f} · финал {final_exam:.2f}",
+                "en": f"<b>Enhanced scholarship (90+)</b> · total {effective_total:.2f} · final {final_exam:.2f}",
+            }[norm]
+            verdict = "high_scholarship"
+        elif effective_total >= 70.0:
+            status = {
+                "kk": f"<b>Стипендия сақталды (70+)</b> · қорытынды {effective_total:.2f} · финал {final_exam:.2f}",
+                "ru": f"<b>Стипендия сохранена (70+)</b> · итог {effective_total:.2f} · финал {final_exam:.2f}",
+                "en": f"<b>Scholarship kept (70+)</b> · total {effective_total:.2f} · final {final_exam:.2f}",
+            }[norm]
+            verdict = "scholarship"
+        else:
+            status = {
+                "kk": f"<b>Тапсырылды, шәкіртақысыз (қорытынды &lt; 70)</b> · қорытынды {effective_total:.2f} · финал {final_exam:.2f}",
+                "ru": f"<b>Сдан, без стипендии (итог &lt; 70)</b> · итог {effective_total:.2f} · финал {final_exam:.2f}",
+                "en": f"<b>Passed, no scholarship (total &lt; 70)</b> · total {effective_total:.2f} · final {final_exam:.2f}",
+            }[norm]
+            verdict = "no_scholarship"
+
+        return CourseScholarshipAnalysis(
+            course_id=course_id,
+            course_name=course_name,
+            midterm=midterm,
+            endterm=endterm,
+            final_exam=final_exam,
+            current_total=effective_total,
+            has_full_term=True,
+            result=(
+                analyze_scholarship(midterm, endterm)
+                if snap.midterm_posted and snap.endterm_posted and midterm is not None and endterm is not None
+                else None
+            ),
+            status_text=status,
+            verdict=verdict,
+        )
+
+    # 3. Both RK posted and admitted, awaiting final exam
+    if snap.midterm_posted and snap.endterm_posted and midterm is not None and endterm is not None:
         result = analyze_scholarship(midterm, endterm)
         req = result.required_final_70
         if req <= 50.0:
@@ -346,14 +429,15 @@ def analyze_course_scholarship(
             course_name=course_name,
             midterm=midterm,
             endterm=endterm,
-            final_exam=final_exam,
+            final_exam=None,
             current_total=total,
             has_full_term=True,
             result=result,
             status_text=status,
+            verdict="no_scholarship" if req > 100.0 else "pending",
         )
 
-    if midterm is not None and midterm > 0:
+    if snap.midterm_posted:
         status = {
             "kk": "<i>Endterm күтілуде</i>",
             "ru": "<i>Ожидается Endterm</i>",
@@ -369,6 +453,7 @@ def analyze_course_scholarship(
             has_full_term=False,
             result=None,
             status_text=status,
+            verdict="pending",
         )
 
     return CourseScholarshipAnalysis(
@@ -385,25 +470,71 @@ def analyze_course_scholarship(
             "ru": "<i>Баллы ещё не выставлены</i>",
             "en": "<i>No scores posted yet</i>",
         }[norm],
+        verdict="pending",
     )
 
 
 def format_manual_scholarship(res: ManualScholarshipResult, lang: str = "ru") -> str:
-    """Show the decision first, followed by a short, checkable calculation."""
+    """Format manual 2-score forecast including admission gate, 70+ scholarship, and 90+ enhanced tier."""
     norm = normalize_language(lang)
+    admission = check_admission(res.midterm, res.endterm)
     required = res.required_final_70
+    req_90 = calculate_required_final(res.midterm, res.endterm, 90.0)
+    eff_90 = effective_final_for_scholarship(req_90)
+    pass_final = effective_final_for_scholarship(calculate_required_final(res.midterm, res.endterm, 50.0))
+
+    if not admission.admitted:
+        problems_str = escape("; ".join(admission.problems))
+        if norm == "kk":
+            return "\n".join([
+                "<b>Шәкіртақы · қолмен есептеу</b>",
+                f"<b>Мәртебесі: Емтиханға жіберілмейді (жазғы семестр)</b> · {problems_str}.",
+                "",
+                "<b>Енгізілген баллдар</b>",
+                f"Midterm: {res.midterm:.1f} · Endterm: {res.endterm:.1f} · Орташа: {(res.midterm + res.endterm) / 2:.2f}",
+                "",
+                "Рұқсат шарттары: РК1 ≥ 25, РК2 ≥ 25, (РК1 + РК2)/2 ≥ 50.",
+                "Финал: 50–100 — тапсырылды · 25–49 — қайта тапсыру · 0–24 — жазғы семестр.",
+            ])
+        if norm == "en":
+            return "\n".join([
+                "<b>Scholarship · manual calculation</b>",
+                f"<b>Status: Not admitted to exam (summer retake)</b> · {problems_str}.",
+                "",
+                "<b>Your scores</b>",
+                f"Midterm: {res.midterm:.1f} · Endterm: {res.endterm:.1f} · Term avg: {(res.midterm + res.endterm) / 2:.2f}",
+                "",
+                "Admission rule: RK1 >= 25, RK2 >= 25, Term average >= 50.",
+                "Final: 50–100 — pass · 25–49 — retake · 0–24 — summer retake.",
+            ])
+        return "\n".join([
+            "<b>Стипендия · ручной расчёт</b>",
+            f"<b>Статус: Не допущен к финальному экзамену — летник</b> ({problems_str}).",
+            "",
+            "<b>Ваши баллы</b>",
+            f"Midterm: {res.midterm:.1f} · Endterm: {res.endterm:.1f} · Среднее (Term): {(res.midterm + res.endterm) / 2:.2f}",
+            "",
+            "Допуск к финалу: РК1 ≥ 25, РК2 ≥ 25 и среднее (РК1 + РК2)/2 ≥ 50.",
+            "Финал: 50–100 — сдан · 25–49 — пересдача · 0–24 — летник.",
+        ])
+
     if norm == "kk":
         lines = ["<b>Шәкіртақы · қолмен есептеу</b>"]
         if required <= 50:
-            lines.append("<b>Мақсат: финалда кемінде 50 балл.</b>")
+            lines.append("<b>Мақсат (70+): финалда кемінде 50 балл.</b>")
             lines.append("Бұл финалды тапсыруға және қорытынды 70 балл алуға жеткілікті.")
         elif required <= 100:
-            lines.append(f"<b>Мақсат: финалда кемінде {math.ceil(required)} балл.</b>")
+            lines.append(f"<b>Мақсат (70+): финалда кемінде {math.ceil(required)} балл.</b>")
             lines.append(f"Дәл есептік минимум: {required:.2f}.")
         else:
             lines.append("<b>Қорытынды 70 баллға жету мүмкін емес.</b>")
             lines.append(f"Финалдан 100 алсаңыз да қорытынды {res.max_possible_total:.2f} болады.")
+        if req_90 <= 100:
+            lines.append(f"<b>Жоғары шәкіртақы (90+, A-):</b> финалда кемінде <b>{math.ceil(eff_90)}</b> (есеп: {req_90:.2f}).")
+        else:
+            lines.append("<b>Жоғары шәкіртақы (90+):</b> қолжетімсіз.")
         lines.extend([
+            f"<b>Өту шегі (50+):</b> финалда кемінде <b>{math.ceil(pass_final)}</b>.",
             "",
             "<b>Сіздің баллдарыңыз</b>",
             f"Midterm: {res.midterm:.1f} × 30% = {res.midterm_weighted:.2f}",
@@ -418,15 +549,20 @@ def format_manual_scholarship(res: ManualScholarshipResult, lang: str = "ru") ->
     if norm == "en":
         lines = ["<b>Scholarship · manual calculation</b>"]
         if required <= 50:
-            lines.append("<b>Target: at least 50 on the final.</b>")
+            lines.append("<b>Target (70+): at least 50 on the final.</b>")
             lines.append("This is enough both to pass the final and reach 70 total.")
         elif required <= 100:
-            lines.append(f"<b>Target: at least {math.ceil(required)} on the final.</b>")
+            lines.append(f"<b>Target (70+): at least {math.ceil(required)} on the final.</b>")
             lines.append(f"Exact calculated minimum: {required:.2f}.")
         else:
             lines.append("<b>Total 70 is unreachable.</b>")
             lines.append(f"Even with 100 on the final, the total would be {res.max_possible_total:.2f}.")
+        if req_90 <= 100:
+            lines.append(f"<b>Enhanced scholarship (90+, A-):</b> at least <b>{math.ceil(eff_90)}</b> (exact: {req_90:.2f}).")
+        else:
+            lines.append("<b>Enhanced scholarship (90+):</b> unreachable.")
         lines.extend([
+            f"<b>Pass threshold (50+):</b> at least <b>{math.ceil(pass_final)}</b> on final.",
             "",
             "<b>Your scores</b>",
             f"Midterm: {res.midterm:.1f} × 30% = {res.midterm_weighted:.2f}",
@@ -440,16 +576,20 @@ def format_manual_scholarship(res: ManualScholarshipResult, lang: str = "ru") ->
 
     lines = ["<b>Стипендия · ручной расчёт</b>"]
     if required <= 50:
-        lines.append("<b>Цель: от 50 баллов на финале.</b>")
+        lines.append("<b>Цель (70+): от 50 баллов на финале.</b>")
         lines.append("Этого достаточно для сдачи финала и итоговых 70.")
     elif required <= 100:
-        lines.append(f"<b>Цель: от {math.ceil(required)} баллов на финале.</b>")
+        lines.append(f"<b>Цель (70+): от {math.ceil(required)} баллов на финале.</b>")
         lines.append(f"Точный расчётный минимум: {required:.2f}.")
     else:
         lines.append("<b>Итог 70 недостижим.</b>")
         lines.append(f"Даже при 100 за финал итог составит {res.max_possible_total:.2f}.")
-
+    if req_90 <= 100:
+        lines.append(f"<b>Повышенная стипендия (90+, A-):</b> от <b>{math.ceil(eff_90)}</b> на финале (расчёт: {req_90:.2f}).")
+    else:
+        lines.append("<b>Повышенная стипендия (90+):</b> недостижима.")
     lines.extend([
+        f"<b>Сдача предмета без летника (50+):</b> от <b>{math.ceil(pass_final)}</b> на финале.",
         "",
         "<b>Ваши баллы</b>",
         f"Midterm: {res.midterm:.1f} × 30% = {res.midterm_weighted:.2f}",
@@ -460,6 +600,136 @@ def format_manual_scholarship(res: ManualScholarshipResult, lang: str = "ru") ->
         "Итог = Midterm × 30% + Endterm × 30% + Final × 40%.",
     ])
     return "\n".join(lines)
+
+
+def format_manual_full_grade(
+    midterm: float, endterm: float, final_exam: float, lang: str = "ru"
+) -> str:
+    """Evaluate complete 3-score result (Midterm, Endterm, Final) against AITU scholarship & summer rules."""
+    norm = normalize_language(lang)
+    admission = check_admission(midterm, endterm)
+    total = round(midterm * 0.3 + endterm * 0.3 + final_exam * 0.4, 2)
+    letter, gpa = total_to_letter_gpa(total)
+    final_outcome = classify_final_exam_outcome(final_exam)
+
+    if not admission.admitted:
+        reason = escape("; ".join(admission.problems))
+        status_map = {
+            "kk": f"Жазғы семестр — емтиханға рұқсат жоқ ({reason})",
+            "ru": f"Летник — не допущен к финальному экзамену ({reason})",
+            "en": f"Summer retake — not admitted to final ({reason})",
+        }
+    elif final_outcome == "летник":
+        status_map = {
+            "kk": "Жазғы семестр (финал 25-тен төмен)",
+            "ru": "Летник (финал ниже 25)",
+            "en": "Summer retake (final below 25)",
+        }
+    elif final_outcome == "пересдача":
+        status_map = {
+            "kk": "Финалды қайта тапсыру (FX, 25–49)",
+            "ru": "Пересдача финала (FX, 25–49)",
+            "en": "Final exam retake (FX, 25–49)",
+        }
+    elif total < 50.0:
+        status_map = {
+            "kk": "Жазғы семестр (қорытынды 50-ден төмен)",
+            "ru": "Летник (итоговый балл ниже 50)",
+            "en": "Summer retake (total below 50)",
+        }
+    elif total < 70.0:
+        status_map = {
+            "kk": "Пән тапсырылды, шәкіртақы сақталмады (қорытынды 70-тен төмен)",
+            "ru": "Предмет сдан, стипендия потеряна (итог ниже 70)",
+            "en": "Passed, scholarship lost (total below 70)",
+        }
+    elif total < 90.0:
+        status_map = {
+            "kk": "Шәкіртақы сақталды (70–89.99)",
+            "ru": "Стипендия сохранена (70–89.99)",
+            "en": "Scholarship kept (70–89.99)",
+        }
+    else:
+        status_map = {
+            "kk": "Жоғары шәкіртақы (90+)",
+            "ru": "Повышенная стипендия (90+)",
+            "en": "Enhanced scholarship (90+)",
+        }
+
+    status_text = status_map[norm]
+    if norm == "kk":
+        return "\n".join([
+            "<b>Қорытынды баға мен шәкіртақы есебі</b>",
+            "",
+            f"<b>Мәртебесі:</b> {status_text}",
+            f"<b>Қорытынды балл:</b> {total:.2f} → <b>{letter}</b> (GPA {gpa:g})",
+            "",
+            f"Midterm: {midterm:g} × 30% = {midterm * 0.3:.2f}",
+            f"Endterm: {endterm:g} × 30% = {endterm * 0.3:.2f}",
+            f"Final: {final_exam:g} × 40% = {final_exam * 0.4:.2f}",
+        ])
+    if norm == "en":
+        return "\n".join([
+            "<b>Final grade and scholarship result</b>",
+            "",
+            f"<b>Status:</b> {status_text}",
+            f"<b>Total score:</b> {total:.2f} → <b>{letter}</b> (GPA {gpa:g})",
+            "",
+            f"Midterm: {midterm:g} × 30% = {midterm * 0.3:.2f}",
+            f"Endterm: {endterm:g} × 30% = {endterm * 0.3:.2f}",
+            f"Final: {final_exam:g} × 40% = {final_exam * 0.4:.2f}",
+        ])
+    return "\n".join([
+        "<b>Итоговая оценка и статус стипендии</b>",
+        "",
+        f"<b>Статус:</b> {status_text}",
+        f"<b>Итоговый балл:</b> {total:.2f} → <b>{letter}</b> (GPA {gpa:g})",
+        "",
+        f"Midterm: {midterm:g} × 30% = {midterm * 0.3:.2f}",
+        f"Endterm: {endterm:g} × 30% = {endterm * 0.3:.2f}",
+        f"Final: {final_exam:g} × 40% = {final_exam * 0.4:.2f}",
+    ])
+
+
+def _overall_semester_verdict(
+    analyses: list[CourseScholarshipAnalysis], norm: str
+) -> str:
+    verdicts = {a.verdict for a in analyses}
+    if "summer" in verdicts:
+        return {
+            "kk": "<b>Жалпы нәтиже:</b> Жазғы семестрге қалатын пән бар (шәкіртақы сақталмайды).",
+            "ru": "<b>Общий вердикт:</b> Есть предмет с летником (стипендия не сохраняется).",
+            "en": "<b>Overall verdict:</b> Summer retake triggered (scholarship lost).",
+        }[norm]
+    if "retake" in verdicts:
+        return {
+            "kk": "<b>Жалпы нәтиже:</b> Финалды қайта тапсыру (FX) бар.",
+            "ru": "<b>Общий вердикт:</b> Есть предмет на пересдачу финала (FX).",
+            "en": "<b>Overall verdict:</b> Final retake (FX) pending.",
+        }[norm]
+    if "no_scholarship" in verdicts:
+        return {
+            "kk": "<b>Жалпы нәтиже:</b> 70-тен төмен пән бар — шәкіртақы сақталмайды.",
+            "ru": "<b>Общий вердикт:</b> Есть предмет ниже 70 — стипендия не сохраняется.",
+            "en": "<b>Overall verdict:</b> At least one course is below 70 — scholarship not kept.",
+        }[norm]
+    if analyses and all(a.verdict == "high_scholarship" for a in analyses):
+        return {
+            "kk": "<b>Жалпы нәтиже:</b> Жоғары шәкіртақы (барлық пәндер 90+).",
+            "ru": "<b>Общий вердикт:</b> Повышенная стипендия (все предметы от 90).",
+            "en": "<b>Overall verdict:</b> Enhanced scholarship (all courses 90+).",
+        }[norm]
+    if analyses and all(a.verdict in ("scholarship", "high_scholarship") for a in analyses):
+        return {
+            "kk": "<b>Жалпы нәтиже:</b> Шәкіртақы сақталады (барлық пәндер 70+).",
+            "ru": "<b>Общий вердикт:</b> Стипендия сохраняется (все предметы от 70).",
+            "en": "<b>Overall verdict:</b> Scholarship kept (all courses 70+).",
+        }[norm]
+    return {
+        "kk": "<b>Жалпы нәтиже:</b> Барлық пәндер бойынша қорытынды баллдар күтілуде.",
+        "ru": "<b>Общий вердикт:</b> Итоговые оценки по части предметов ещё ожидаются.",
+        "en": "<b>Overall verdict:</b> Final grades are still pending for some courses.",
+    }[norm]
 
 
 def format_courses_scholarship_summary(
@@ -490,7 +760,7 @@ def format_courses_scholarship_summary(
     labels = {
         "kk": (
             "<b>Пәндер бойынша шәкіртақы</b>",
-            "Шәкіртақы үшін әр пәннен қорытынды балл кемінде <b>70</b> болуы керек.",
+            "Шәкіртақы үшін әр пәннен қорытынды балл кемінде <b>70</b> (жоғары шәкіртақы — <b>90</b>) болуы керек.",
             "Қорытынды = Midterm × 30% + Endterm × 30% + Final × 40%.",
             "\n<b>Емтиханға жіберілмеген</b>",
             "\n<b>Финал алдындағы есеп</b>",
@@ -501,12 +771,13 @@ def format_courses_scholarship_summary(
             "\n<b>Финал бағасы қойылған</b>",
             "\n<b>Бағалар күтілуде</b>",
             "\n<b>Финал шегі:</b> 50–100 — тапсырылды · 25–49 — қайта тапсыру · 0–24 — жазғы семестр.",
-            "Қолмен есептеу: <code>/scholarship 75 80</code> (Midterm Endterm).",
+            "Қолмен есептеу: <code>/scholarship 75 80</code> немесе <code>/scholarship 75 80 85</code>.",
             "Шәкіртақы <b>әр</b> пәннен қорытынды балл 70-тен кем болмаса сақталады.",
+            "Жоғары шәкіртақы (90+) үшін: финалда <b>кемінде {req90}</b>.",
         ),
         "ru": (
             "<b>Стипендия по предметам</b>",
-            "Для сохранения стипендии итоговый балл по каждому предмету должен быть не ниже <b>70</b>.",
+            "Для сохранения стипендии итоговый балл по каждому предмету должен быть не ниже <b>70</b> (повышенная — от <b>90</b>).",
             "<b>Формула расчёта:</b> Итог = Midterm × 30% + Endterm × 30% + Final × 40%.",
             "\n<b>Не допущены к экзамену</b>",
             "\n<b>Расчёт перед финальным экзаменом</b>",
@@ -517,42 +788,44 @@ def format_courses_scholarship_summary(
             "\n<b>Финальный экзамен выставлен</b>",
             "\n<b>Ожидаются оценки</b>",
             "\n<b>Пороги финального экзамена:</b> 50–100 — сдан · 25–49 — пересдача · 0–24 — летник.",
-            "Ручной расчёт: <code>/scholarship 75 80</code> (Midterm Endterm).",
+            "Ручной расчёт: <code>/scholarship 75 80</code> или <code>/scholarship 75 80 85</code>.",
             "Стипендия сохраняется при итоговом балле не ниже 70 по <b>каждой</b> дисциплине.",
+            "Для повышенной стипендии (90+): на финале <b>не менее {req90}</b>.",
         ),
         "en": (
             "<b>Scholarship by course</b>",
-            "To keep the scholarship, every course total must be at least <b>70</b>.",
+            "To keep the scholarship, every course total must be at least <b>70</b> (enhanced — <b>90+</b>).",
             "Total = Midterm × 30% + Endterm × 30% + Final × 40%.",
             "\n<b>Not admitted to exam</b>",
             "\n<b>Pre-final calculation</b>",
             "Earned before final: <b>{pts:.1f} / 60</b>",
-            "Final: <b>at least 50</b> — this is the passing minimum and reaches 70 total.",
+            "Final: <b>at least 50</b> — passing minimum and sufficient for 70 total.",
             "To reach 70 total, you need <b>at least {req}</b> on the final. Exact minimum: {exact:.2f}.",
             "Scholarship unreachable: even with 100 on the final, total is <b>{max_t:.1f}</b>. You still need at least 50 to pass.",
             "\n<b>Final already graded</b>",
             "\n<b>Awaiting scores</b>",
             "\n<b>Final thresholds:</b> 50–100 — pass · 25–49 — retake · 0–24 — summer retake.",
-            "Manual calculation: <code>/scholarship 75 80</code> (Midterm Endterm).",
+            "Manual calculation: <code>/scholarship 75 80</code> or <code>/scholarship 75 80 85</code>.",
             "Scholarship requires total >= 70 in <b>every</b> course.",
+            "For enhanced scholarship (90+): <b>at least {req90}</b> on final.",
         ),
     }[norm]
 
-    lines = [labels[0], labels[1], labels[2]]
+    lines = [labels[0], labels[1], labels[2], _overall_semester_verdict(analyses, norm)]
 
-    completed_courses = [
-        a for a in analyses
-        if a.final_exam is not None and a.final_exam > 0 and a.current_total is not None
-    ]
-    calculated_courses = [
-        a for a in analyses
-        if a.has_full_term and a.result and a not in completed_courses
-    ]
+    completed_courses = [a for a in analyses if a.final_exam is not None]
     blocked_courses = [
         a for a in analyses
         if a.has_full_term and a.result is None and a not in completed_courses
     ]
-    in_progress = [a for a in analyses if not a.has_full_term]
+    calculated_courses = [
+        a for a in analyses
+        if a.has_full_term and a.result is not None and a not in completed_courses
+    ]
+    in_progress = [
+        a for a in analyses
+        if not a.has_full_term and a not in completed_courses and a not in blocked_courses
+    ]
 
     if blocked_courses:
         lines.append(labels[3])
@@ -578,6 +851,10 @@ def format_courses_scholarship_summary(
                 lines.append(labels[7].format(req=math.ceil(req), exact=req))
             else:
                 lines.append(labels[8].format(max_t=res.max_possible_total))
+            req_90 = calculate_required_final(res.midterm, res.endterm, 90.0)
+            if req_90 <= 100.0:
+                eff_90 = effective_final_for_scholarship(req_90)
+                lines.append(labels[14].format(req90=math.ceil(eff_90)))
 
     if completed_courses:
         lines.append(labels[9])

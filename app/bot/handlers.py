@@ -91,6 +91,7 @@ from app.scholarship import (
     analyze_course_scholarship,
     analyze_scholarship,
     format_courses_scholarship_summary,
+    format_manual_full_grade,
     format_manual_scholarship,
 )
 from app.storage.models import CourseModel
@@ -1673,13 +1674,22 @@ def create_bot_router(
             ):
                 args_str = parts[1].strip()
 
-        # If user supplied numeric arguments (e.g. "80 85" or "75.5, 80")
+        # If user supplied numeric arguments (e.g. "80 85" or "80 85 90")
         if args_str:
             nums = re.findall(r"\d+(?:[.,]\d+)?", args_str)
             if len(nums) >= 2:
                 try:
                     m_val = float(nums[0].replace(",", "."))
                     e_val = float(nums[1].replace(",", "."))
+                    if len(nums) >= 3:
+                        f_val = float(nums[2].replace(",", "."))
+                        if not (0 <= m_val <= 100 and 0 <= e_val <= 100 and 0 <= f_val <= 100):
+                            await message.answer(t("scholarship_range_err", lang))
+                            return
+                        await message.answer(
+                            format_manual_full_grade(m_val, e_val, f_val, lang=lang)
+                        )
+                        return
                     if not (0 <= m_val <= 100 and 0 <= e_val <= 100):
                         await message.answer(t("scholarship_range_err", lang))
                         return
