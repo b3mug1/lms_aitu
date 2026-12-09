@@ -26,6 +26,7 @@ class RecordingTelegramSession(BaseSession):
         self.edited_texts: list[str] = []
         self.edited_markups: list[Any] = []
         self.callback_answers: list[str | None] = []
+        self.menu_events: list[str] = []
         self.deleted_message_ids: list[int] = []
 
     async def make_request(
@@ -44,6 +45,7 @@ class RecordingTelegramSession(BaseSession):
                 text=method.text,
             )
         if isinstance(method, EditMessageText):
+            self.menu_events.append("edit")
             self.edited_texts.append(method.text)
             self.edited_markups.append(method.reply_markup)
             return Message(
@@ -53,6 +55,7 @@ class RecordingTelegramSession(BaseSession):
                 text=method.text,
             )
         if isinstance(method, AnswerCallbackQuery):
+            self.menu_events.append("answer")
             self.callback_answers.append(method.text)
             return True
         if isinstance(method, DeleteMessage):
@@ -253,7 +256,9 @@ async def test_bot_commands_and_chat_authorization(
 
     # Deadline, course, and grade navigation edit the menu in place.
     tg_session.sent_texts.clear()
+    tg_session.menu_events.clear()
     await dp.feed_update(bot, _make_callback_update(16, sample_settings.telegram_chat_id, "menu:deadlines"))
+    assert tg_session.menu_events == ["edit", "answer"]
     assert "Homework 1" in tg_session.edited_texts[-1]
     assert tg_session.edited_markups[-1].inline_keyboard[-1][0].callback_data == "menu:main"
 

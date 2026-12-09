@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -178,6 +179,7 @@ CONNECT_MENU = build_connect_menu("ru")
 _PERSONAL_CHECK_COOLDOWN_SECONDS = 30.0
 _PERSONAL_CONNECT_COOLDOWN_SECONDS = 10.0
 _AWAITING_COOKIE_TTL_SECONDS = 1800.0
+_MENU_PROGRESS_TIMEOUT_SECONDS = 4.0
 _personal_check_timestamps: dict[tuple[str, int], float] = {}
 _personal_connect_timestamps: dict[tuple[str, int], float] = {}
 _awaiting_session_refresh: dict[tuple[str, int], float] = {}
@@ -2108,19 +2110,31 @@ def create_bot_router(
 
     @router.callback_query(F.data.startswith("menu:"))
     async def main_menu_callback(callback: CallbackQuery) -> None:
-        if not isinstance(callback.message, Message) or callback.from_user is None:
+        finished = asyncio.Event()
+
+        async def acknowledge() -> None:
+            # Keep Telegram's progress indicator visible while the screen is loading.
+            try:
+                await asyncio.wait_for(finished.wait(), timeout=_MENU_PROGRESS_TIMEOUT_SECONDS)
+            except TimeoutError:
+                pass
             try:
                 await callback.answer()
             except TelegramBadRequest:
                 pass
-            return
+
+        acknowledgement = asyncio.create_task(acknowledge())
         try:
-            await callback.answer()
-        except TelegramBadRequest:
-            pass
+            if isinstance(callback.message, Message):
+                await _dispatch_menu_action(callback, callback.message)
+        finally:
+            finished.set()
+            await acknowledgement
+
+    async def _dispatch_menu_action(callback: CallbackQuery, message: Message) -> None:
         action, _, raw_page = (callback.data or "").removeprefix("menu:").partition(":")
-        bot_ref = callback.bot or callback.message.bot
-        actor_msg = callback.message.model_copy(
+        bot_ref = callback.bot or message.bot
+        actor_msg = message.model_copy(
             update={"from_user": callback.from_user, "text": "/menu" if action == "main" else f"/{action}"}
         )
         if bot_ref is not None:
