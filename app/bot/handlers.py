@@ -94,7 +94,7 @@ from app.scholarship import (
     format_manual_full_grade,
     format_manual_scholarship,
 )
-from app.storage.models import CourseModel
+from app.storage.models import CourseModel, as_utc
 from app.storage.repository import LMSRepository
 
 BOT_COMMANDS = [
@@ -1577,7 +1577,8 @@ def create_bot_router(
             repo = LMSRepository(session)
             state = await repo.get_or_create_sync_state()
             now_dt = datetime.now(timezone.utc)
-            if state.last_success_at and (now_dt - state.last_success_at).total_seconds() < 60:
+            last_success_at = as_utc(state.last_success_at)
+            if last_success_at and (now_dt - last_success_at).total_seconds() < 60:
                 await respond(
                     "<b>Данные актуальны</b>\n\n"
                     "Синхронизация с Moodle выполнена менее минуты назад.\n"
