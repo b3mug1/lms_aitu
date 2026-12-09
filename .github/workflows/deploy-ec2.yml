@@ -59,15 +59,30 @@ jobs:
             cp "$STAGE/pyproject.toml" "$STAGE/README.md" "$STAGE/.env.example" "$STAGE/docker-compose.yml" "$STAGE/Dockerfile" "$TARGET/"
             mkdir -p "$TARGET/scripts"
             cp -a "$STAGE/scripts/." "$TARGET/scripts/"
+            LOG_DIR="$TARGET/data/logs"
+            install -d "$LOG_DIR"
+            printf '[Service]\nEnvironment="SERVICE_LOG_DIR=%s"\n' "$LOG_DIR" > "$STAGE/service-logs.conf"
+            for service in moodle-bot moodle-device-api; do
+              sudo install -D -m 0644 "$STAGE/service-logs.conf" "/etc/systemd/system/$service.service.d/50-service-logs.conf"
+            done
+            sudo systemctl daemon-reload
+            touch "$STAGE/restart-marker"
             sudo systemctl restart moodle-device-api moodle-bot
-            sleep 5
+            for attempt in $(seq 1 15); do
+              if [ "$LOG_DIR/bot.log" -nt "$STAGE/restart-marker" ] &&
+                 [ "$LOG_DIR/device-api.log" -nt "$STAGE/restart-marker" ]; then
+                break
+              fi
+              sleep 2
+            done
             test "$(systemctl is-active moodle-bot)" = "active"
             test "$(systemctl is-active moodle-device-api)" = "active"
             for log in bot.log device-api.log; do
-              if [ -s "$TARGET/data/logs/$log" ]; then
+              if [ -s "$LOG_DIR/$log" ] && [ "$LOG_DIR/$log" -nt "$STAGE/restart-marker" ]; then
                 printf 'Service log is populated: %s\n' "$log"
               else
-                printf '::warning::No entries in the default path for %s. Check SERVICE_LOG_DIR and directory permissions.\n' "$log"
+                printf '::error::No new entries in %s since the service restart.\n' "$log"
+                exit 1
               fi
             done
           REMOTE

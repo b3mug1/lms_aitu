@@ -93,7 +93,7 @@ For a headless server, run `scripts/install_auto_refresher.ps1` on the Windows P
 
 For an existing EC2 installation in `$HOME/moodle_tg_notifier`, run [Deploy to EC2](.github/workflows/deploy-ec2.yml) from the GitHub Actions tab and select `main`. Configure the repository secrets `EC2_HOST` and `EC2_SSH_KEY`. The optional `EC2_USER` secret defaults to `ubuntu`.
 
-The workflow runs Ruff and pytest on Python 3.12 before uploading the release. On EC2, it saves a backup of the application files, keeps the existing `.env` and data, restarts `moodle-bot` and `moodle-device-api`, and checks that both services are active.
+The workflow runs Ruff and pytest on Python 3.12 before uploading the release. On EC2, it saves a backup of the application files, keeps the existing `.env` and data, and configures both systemd services to write to `$HOME/moodle_tg_notifier/data/logs`. After restarting `moodle-bot` and `moodle-device-api`, it checks that both services are active and have written fresh log entries.
 
 ### Docker Compose
 
