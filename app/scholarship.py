@@ -698,36 +698,36 @@ def _overall_semester_verdict(
     if "summer" in verdicts:
         return {
             "kk": "<b>Жалпы нәтиже:</b> Жазғы семестрге қалатын пән бар (шәкіртақы сақталмайды).",
-            "ru": "<b>Общий вердикт:</b> Есть предмет с летником (стипендия не сохраняется).",
+            "ru": "<b>Статус:</b> Есть предмет на летний семестр. Стипендия не сохраняется.",
             "en": "<b>Overall verdict:</b> Summer retake triggered (scholarship lost).",
         }[norm]
     if "retake" in verdicts:
         return {
             "kk": "<b>Жалпы нәтиже:</b> Финалды қайта тапсыру (FX) бар.",
-            "ru": "<b>Общий вердикт:</b> Есть предмет на пересдачу финала (FX).",
+            "ru": "<b>Статус:</b> Нужна пересдача финала (FX).",
             "en": "<b>Overall verdict:</b> Final retake (FX) pending.",
         }[norm]
     if "no_scholarship" in verdicts:
         return {
             "kk": "<b>Жалпы нәтиже:</b> 70-тен төмен пән бар — шәкіртақы сақталмайды.",
-            "ru": "<b>Общий вердикт:</b> Есть предмет ниже 70 — стипендия не сохраняется.",
+            "ru": "<b>Статус:</b> Стипендия не сохраняется. Есть итоговый балл ниже 70.",
             "en": "<b>Overall verdict:</b> At least one course is below 70 — scholarship not kept.",
         }[norm]
     if analyses and all(a.verdict == "high_scholarship" for a in analyses):
         return {
             "kk": "<b>Жалпы нәтиже:</b> Жоғары шәкіртақы (барлық пәндер 90+).",
-            "ru": "<b>Общий вердикт:</b> Повышенная стипендия (все предметы от 90).",
+            "ru": "<b>Статус:</b> Повышенная стипендия.",
             "en": "<b>Overall verdict:</b> Enhanced scholarship (all courses 90+).",
         }[norm]
     if analyses and all(a.verdict in ("scholarship", "high_scholarship") for a in analyses):
         return {
             "kk": "<b>Жалпы нәтиже:</b> Шәкіртақы сақталады (барлық пәндер 70+).",
-            "ru": "<b>Общий вердикт:</b> Стипендия сохраняется (все предметы от 70).",
+            "ru": "<b>Статус:</b> Стипендия сохраняется.",
             "en": "<b>Overall verdict:</b> Scholarship kept (all courses 70+).",
         }[norm]
     return {
         "kk": "<b>Жалпы нәтиже:</b> Барлық пәндер бойынша қорытынды баллдар күтілуде.",
-        "ru": "<b>Общий вердикт:</b> Итоговые оценки по части предметов ещё ожидаются.",
+        "ru": "<b>Статус:</b> Ждём итоговые оценки.",
         "en": "<b>Overall verdict:</b> Final grades are still pending for some courses.",
     }[norm]
 
@@ -760,7 +760,7 @@ def format_courses_scholarship_summary(
     labels = {
         "kk": (
             "<b>Пәндер бойынша шәкіртақы</b>",
-            "Шәкіртақы үшін әр пәннен қорытынды балл кемінде <b>70</b> (жоғары шәкіртақы — <b>90</b>) болуы керек.",
+            "<b>Шәкіртақы:</b> әр пәннен 70+ · жоғары шәкіртақы 90+",
             "Қорытынды = Midterm × 30% + Endterm × 30% + Final × 40%.",
             "\n<b>Емтиханға жіберілмеген</b>",
             "\n<b>Финал алдындағы есеп</b>",
@@ -769,32 +769,30 @@ def format_courses_scholarship_summary(
             "Қорытынды 70 алу үшін финалдан <b>кемінде {req}</b> жинау керек. Есептік минимум: {exact:.2f}.",
             "Шәкіртақыға жету мүмкін емес: финалдан 100 алсаңыз да қорытынды <b>{max_t:.1f}</b> болады. Пәнді тапсыру үшін финалдан кемінде 50 қажет.",
             "\n<b>Финал бағасы қойылған</b>",
-            "\n<b>Бағалар күтілуде</b>",
+            "\n<b>Бағалар күтілуде · {count}</b>",
             "\n<b>Финал шегі:</b> 50–100 — тапсырылды · 25–49 — қайта тапсыру · 0–24 — жазғы семестр.",
             "Қолмен есептеу: <code>/scholarship 75 80</code> немесе <code>/scholarship 75 80 85</code>.",
-            "Шәкіртақы <b>әр</b> пәннен қорытынды балл 70-тен кем болмаса сақталады.",
             "Жоғары шәкіртақы (90+) үшін: финалда <b>кемінде {req90}</b>.",
         ),
         "ru": (
             "<b>Стипендия по предметам</b>",
-            "Для сохранения стипендии итоговый балл по каждому предмету должен быть не ниже <b>70</b> (повышенная — от <b>90</b>).",
-            "<b>Формула расчёта:</b> Итог = Midterm × 30% + Endterm × 30% + Final × 40%.",
+            "<b>Порог по каждому предмету:</b> 70+ · повышенная 90+",
+            "<b>Итог:</b> Midterm × 30% + Endterm × 30% + Final × 40%.",
             "\n<b>Не допущены к экзамену</b>",
-            "\n<b>Расчёт перед финальным экзаменом</b>",
+            "\n<b>Сколько нужно на финале</b>",
             "Набрано до финала: <b>{pts:.1f} / 60</b>",
             "Финал: <b>не ниже 50</b> — минимальный проходной порог, достаточный для итогового балла 70.",
             "Для получения итогового балла 70 необходимо набрать на финале <b>не менее {req}</b>. Расчётный минимум: {exact:.2f}.",
             "Стипендия недостижима: даже при 100 баллах за финал итог составит <b>{max_t:.1f}</b>. Для сдачи дисциплины требуется не ниже 50.",
-            "\n<b>Финальный экзамен выставлен</b>",
-            "\n<b>Ожидаются оценки</b>",
-            "\n<b>Пороги финального экзамена:</b> 50–100 — сдан · 25–49 — пересдача · 0–24 — летник.",
+            "\n<b>Финал оценён</b>",
+            "\n<b>Ждём оценки · {count}</b>",
+            "<b>Финал:</b> 50–100 — сдан · 25–49 — пересдача · 0–24 — летний семестр.",
             "Ручной расчёт: <code>/scholarship 75 80</code> или <code>/scholarship 75 80 85</code>.",
-            "Стипендия сохраняется при итоговом балле не ниже 70 по <b>каждой</b> дисциплине.",
             "Для повышенной стипендии (90+): на финале <b>не менее {req90}</b>.",
         ),
         "en": (
             "<b>Scholarship by course</b>",
-            "To keep the scholarship, every course total must be at least <b>70</b> (enhanced — <b>90+</b>).",
+            "<b>Threshold per course:</b> 70+ · enhanced 90+",
             "Total = Midterm × 30% + Endterm × 30% + Final × 40%.",
             "\n<b>Not admitted to exam</b>",
             "\n<b>Pre-final calculation</b>",
@@ -803,15 +801,14 @@ def format_courses_scholarship_summary(
             "To reach 70 total, you need <b>at least {req}</b> on the final. Exact minimum: {exact:.2f}.",
             "Scholarship unreachable: even with 100 on the final, total is <b>{max_t:.1f}</b>. You still need at least 50 to pass.",
             "\n<b>Final already graded</b>",
-            "\n<b>Awaiting scores</b>",
+            "\n<b>Awaiting scores · {count}</b>",
             "\n<b>Final thresholds:</b> 50–100 — pass · 25–49 — retake · 0–24 — summer retake.",
             "Manual calculation: <code>/scholarship 75 80</code> or <code>/scholarship 75 80 85</code>.",
-            "Scholarship requires total >= 70 in <b>every</b> course.",
             "For enhanced scholarship (90+): <b>at least {req90}</b> on final.",
         ),
     }[norm]
 
-    lines = [labels[0], labels[1], labels[2], _overall_semester_verdict(analyses, norm)]
+    lines = [labels[0], "", _overall_semester_verdict(analyses, norm)]
 
     completed_courses = [a for a in analyses if a.final_exam is not None]
     blocked_courses = [
@@ -854,7 +851,7 @@ def format_courses_scholarship_summary(
             req_90 = calculate_required_final(res.midterm, res.endterm, 90.0)
             if req_90 <= 100.0:
                 eff_90 = effective_final_for_scholarship(req_90)
-                lines.append(labels[14].format(req90=math.ceil(eff_90)))
+                lines.append(labels[13].format(req90=math.ceil(eff_90)))
 
     if completed_courses:
         lines.append(labels[9])
@@ -863,7 +860,7 @@ def format_courses_scholarship_summary(
             lines.append(f"• <b>{c_name}</b> — {a.status_text}")
 
     if in_progress:
-        lines.append(labels[10])
+        lines.append(labels[10].format(count=len(in_progress)))
         for a in in_progress:
             c_name = escape(a.course_name.split("|")[0].strip())
             if a.midterm is not None:
@@ -871,7 +868,7 @@ def format_courses_scholarship_summary(
                     f"• <b>{c_name}</b> — Midterm <b>{a.midterm:.1f}</b>; {a.status_text}"
                 )
             else:
-                lines.append(f"• <b>{c_name}</b>: {a.status_text}")
+                lines.append(f"• {c_name}")
 
-    lines.extend([labels[11], labels[12], labels[13]])
+    lines.extend(["", labels[1], labels[2], labels[11].strip(), "", labels[12]])
     return "\n".join(lines)

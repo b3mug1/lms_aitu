@@ -175,8 +175,8 @@ def test_format_course_details_sections_and_expandable_past_block() -> None:
     msg = format_course_details(course, assignments, grades, tz, now)
 
     assert "<b>Преподаватель:</b> Myrzakerimova Alua" in msg
-    assert "<b>РЕГИСТР · 1</b>" in msg
-    assert "<b>ОЦЕНКИ · 1</b>" in msg
+    assert "<b>Регистр · 1</b>" in msg
+    assert "<b>Оценки · 1</b>" in msg
     assert "Endterm" in msg and "endterm" not in msg.replace("Endterm", "")
     assert "<b>82 / 100</b>" in msg
     # Upcoming assignment gets compact date with weekday and countdown
@@ -200,7 +200,7 @@ def test_format_course_details_no_deadline_and_no_assignments() -> None:
 
     course, assignments, grades = _course_details_dto(77.0, "77.00")
     msg = format_course_details(course, [], grades, tz, now)
-    assert "<b>ЗАДАНИЯ</b> · не найдены" in msg
+    assert "<b>Задания</b> · пока нет" in msg
 
 
 def _grade(name: str, raw: float, formatted: str | None = None) -> GradeDTO:

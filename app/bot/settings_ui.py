@@ -113,7 +113,7 @@ def render_settings_main(
     )
 
     if is_owner:
-        conn_label = {"kk": "Иесі (SSO / env)", "ru": "Владелец (SSO / env)", "en": "Owner (SSO / env)"}[lang]
+        conn_label = {"kk": "Иесінің аккаунты", "ru": "Аккаунт владельца", "en": "Owner account"}[lang]
     elif connected and has_device:
         conn_label = {"kk": "Қосылған + кеңейтім", "ru": "Подключён + расширение", "en": "Connected + extension"}[lang]
     elif connected:
@@ -159,12 +159,15 @@ def render_settings_main(
                 "<b>Баптаулар</b>",
                 "",
                 f"<b>Тіл:</b> {LANGUAGE_LABELS[lang]}",
-                f"<b>Хабарландырулар:</b> {notif_summary}",
-                f"<b>Мерзімдер:</b> {_format_reminders_summary(prefs, lang)} · {prefs.lookahead_days} күн",
-                f"<b>Өшірілген пәндер:</b> {muted_count}",
-                f"<b>Тыныш уақыт:</b> {quiet_summary}",
                 f"<b>Уақыт белдеуі:</b> {escape(tz_label)}",
-                f"<b>Қосылым:</b> {conn_label}",
+                f"<b>Тыныш уақыт:</b> {quiet_summary}",
+                "",
+                f"<b>Хабарландырулар:</b> {notif_summary}",
+                f"<b>Еске салғыштар:</b> {_format_reminders_summary(prefs, lang)}",
+                f"<b>Мерзімдер аралығы:</b> {prefs.lookahead_days} күн",
+                f"<b>Өшірілген пәндер:</b> {muted_count}",
+                "",
+                f"<b>Moodle:</b> {conn_label}",
             ]
         )
         btn_lang = f"Тіл: {LANGUAGE_LABELS[lang]}"
@@ -179,12 +182,15 @@ def render_settings_main(
                 "<b>Settings</b>",
                 "",
                 f"<b>Language:</b> {LANGUAGE_LABELS[lang]}",
-                f"<b>Notifications:</b> {notif_summary}",
-                f"<b>Deadlines:</b> {_format_reminders_summary(prefs, lang)} · {prefs.lookahead_days}d",
-                f"<b>Muted courses:</b> {muted_count}",
+                f"<b>Time zone:</b> {escape(tz_label)}",
                 f"<b>Quiet hours:</b> {quiet_summary}",
-                f"<b>Timezone:</b> {escape(tz_label)}",
-                f"<b>Connection:</b> {conn_label}",
+                "",
+                f"<b>Notifications:</b> {notif_summary}",
+                f"<b>Reminders:</b> {_format_reminders_summary(prefs, lang)}",
+                f"<b>Deadline window:</b> {prefs.lookahead_days}d",
+                f"<b>Muted courses:</b> {muted_count}",
+                "",
+                f"<b>Moodle:</b> {conn_label}",
             ]
         )
         btn_lang = f"Language: {LANGUAGE_LABELS[lang]}"
@@ -199,12 +205,15 @@ def render_settings_main(
                 "<b>Настройки</b>",
                 "",
                 f"<b>Язык:</b> {LANGUAGE_LABELS[lang]}",
-                f"<b>Уведомления:</b> {notif_summary}",
-                f"<b>Дедлайны:</b> {_format_reminders_summary(prefs, lang)} · {prefs.lookahead_days} дн.",
-                f"<b>Скрыто курсов:</b> {muted_count}",
-                f"<b>Тихие часы:</b> {quiet_summary}",
                 f"<b>Часовой пояс:</b> {escape(tz_label)}",
-                f"<b>Подключение:</b> {conn_label}",
+                f"<b>Тихие часы:</b> {quiet_summary}",
+                "",
+                f"<b>Уведомления:</b> {notif_summary}",
+                f"<b>Напоминания:</b> {_format_reminders_summary(prefs, lang)}",
+                f"<b>Сроки сдачи:</b> на {prefs.lookahead_days} дн. вперёд",
+                f"<b>Курсов без уведомлений:</b> {muted_count}",
+                "",
+                f"<b>Moodle:</b> {conn_label}",
             ]
         )
         btn_lang = f"Язык: {LANGUAGE_LABELS[lang]}"

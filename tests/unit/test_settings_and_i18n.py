@@ -404,7 +404,7 @@ async def test_settings_ui_flow_language_notifications_deadlines_courses_quiet_c
 
         tg_session.sent_texts.clear()
         await dp.feed_update(bot, _msg_update(25, user_id, "Deadlines"))
-        assert "UPCOMING DEADLINES" in tg_session.sent_texts[-1][1]
+        assert "Upcoming deadlines" in tg_session.sent_texts[-1][1]
 
         tg_session.edited_texts.clear()
         await dp.feed_update(bot, _cb_update(26, user_id, "course:10"))

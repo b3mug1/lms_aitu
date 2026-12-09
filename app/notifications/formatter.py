@@ -619,6 +619,11 @@ def format_grade_notification(
     return "\n".join(lines)
 
 
+def _course_title_and_teacher(name: str) -> tuple[str, str]:
+    title, _, teacher = name.partition("|")
+    return title.strip() or name.strip(), teacher.strip()
+
+
 def format_deadlines_list(
     assignments: list[AssignmentModel | AssignmentDTO],
     tz: ZoneInfo,
@@ -631,8 +636,8 @@ def format_deadlines_list(
         "kk": (
             "<b>Тапсыру мерзімдері</b>\nАлдағы кезеңге тапсыру мерзімі бар тапсырмалар жоқ.",
             "<b>Тапсыру мерзімдері</b>\nАлдағы орындалмаған тапсырмалар жоқ.",
-            "АЛДАҒЫ МЕРЗІМДЕР · ТАПСЫРЫЛҒАНДАРМЕН",
-            "АЛДАҒЫ МЕРЗІМДЕР",
+            "Алдағы мерзімдер (тапсырылғандармен)",
+            "Алдағы мерзімдер",
             "тапсырылды",
             "мерзімі көрсетілмеген",
             "мерзімі өтті",
@@ -641,8 +646,8 @@ def format_deadlines_list(
         "ru": (
             "<b>Сроки сдачи</b>\nНа ближайший период заданий со сроком сдачи нет.",
             "<b>Сроки сдачи</b>\nБлижайших невыполненных заданий нет.",
-            "БЛИЖАЙШИЕ СРОКИ СДАЧИ · ВКЛЮЧАЯ СДАННЫЕ",
-            "БЛИЖАЙШИЕ СРОКИ СДАЧИ",
+            "Сроки сдачи (включая сданные)",
+            "Ближайшие сроки сдачи",
             "сдано",
             "срок не указан",
             "срок истёк",
@@ -651,8 +656,8 @@ def format_deadlines_list(
         "en": (
             "<b>Deadlines</b>\nNo assignments with due dates in the upcoming period.",
             "<b>Deadlines</b>\nNo upcoming unsubmitted assignments.",
-            "UPCOMING DEADLINES · INCLUDING SUBMITTED",
-            "UPCOMING DEADLINES",
+            "Upcoming deadlines (including submitted)",
+            "Upcoming deadlines",
             "submitted",
             "no due date",
             "overdue",
@@ -676,14 +681,14 @@ def format_deadlines_list(
         else:
             status = _remaining_short(due_dt, now, lang=norm)
 
-        detail_parts = [part for part in (_esc(item.course_name),) if part]
-        if due_dt is not None:
-            detail_parts.append(_compact_dt(due_dt, tz, now, lang=norm))
-        detail_parts.append(status)
         lines.append(f"<b>{title_html}</b>")
-        lines.append(" · ".join(detail_parts))
+        course_name, _ = _course_title_and_teacher(item.course_name or "")
+        if course_name:
+            lines.append(_esc(course_name))
+        date = _compact_dt(due_dt, tz, now, lang=norm) if due_dt else ""
+        lines.append(f"<b>{date}</b> · {status}" if date else status)
         lines.append("")
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip()
 
 
 def _format_grade_score(item: GradeModel | GradeDTO) -> str:
@@ -711,7 +716,7 @@ def format_grades_list(
             "или комментария можно посмотреть в разделе «Предметы».",
             "Без названия предмета",
             "<b>Последние оценки</b>",
-            "Нулевые записи без даты оценки или комментария доступны в разделе «Предметы».",
+            "Все записи по курсу доступны в разделе «Предметы».",
         ),
         "en": (
             "No confirmed grades yet. Zero entries without a grade date or feedback are available under Courses.",
@@ -721,7 +726,7 @@ def format_grades_list(
         ),
     }[norm]
     if not grades:
-        return labels[0]
+        return f"{labels[2]}\n\n{labels[0]}"
 
     by_course: dict[str, list[GradeModel | GradeDTO]] = {}
     for item in grades:
@@ -730,7 +735,10 @@ def format_grades_list(
     now = datetime.now(tz)
     lines = [labels[2], ""]
     for course_name, items in by_course.items():
-        lines.append(f"<b>{_esc(course_name)}</b>")
+        title, teacher = _course_title_and_teacher(course_name)
+        lines.append(f"<b>{_esc(title)}</b>")
+        if teacher:
+            lines.append(f"<i>{_esc(teacher)}</i>")
         for item in items:
             score = _format_grade_score(item)
             name_html = _safe_anchor(item.url, _display_title(item.item_name))
@@ -739,7 +747,7 @@ def format_grades_list(
                 line += f" · <i>{_compact_dt(item.graded_at, tz, now, weekday=False, lang=norm)}</i>"
             lines.append(line)
         lines.append("")
-    lines.append(labels[3])
+    lines.append(f"<i>{labels[3]}</i>")
     return "\n".join(lines)
 
 
@@ -907,61 +915,53 @@ def format_course_details(
     norm = normalize_language(lang)
     labels = {
         "kk": {
-            "title_prefix": "",
             "teacher": "Оқытушы",
-            "register": "РЕГИСТР",
-            "grades": "БАҒАЛАР",
-            "no_grades": "<b>БАҒАЛАР</b> · әзірге қойылмаған",
+            "register": "Регистр",
+            "grades": "Бағалар",
+            "no_grades": "<b>Бағалар</b> · әзірге қойылмаған",
             "comment": "Пікір",
-            "tasks_active": "<b>ТАПСЫРМАЛАР · белсенді {n}</b>",
-            "tasks_none_active": "<b>ТАПСЫРМАЛАР</b> · белсенді жоқ",
+            "tasks_active": "<b>Ағымдағы тапсырмалар · {n}</b>",
+            "tasks_none_active": "<b>Ағымдағы тапсырмалар</b> · жоқ",
             "no_due": "мерзімі көрсетілмеген",
             "submitted": "тапсырылды",
             "not_submitted": "тапсырылмады",
             "past": "Өткен дедлайндар",
-            "tasks_missing": "<b>ТАПСЫРМАЛАР</b> · табылмады",
+            "tasks_missing": "<b>Тапсырмалар</b> · әзірге жоқ",
         },
         "ru": {
-            "title_prefix": "",
-            "teacher": "<b>Преподаватель:</b>",
-            "register": "РЕГИСТР",
-            "grades": "ОЦЕНКИ",
-            "no_grades": "<b>ОЦЕНКИ</b> · пока нет выставленных оценок",
+            "teacher": "Преподаватель",
+            "register": "Регистр",
+            "grades": "Оценки",
+            "no_grades": "<b>Оценки</b> · пока нет",
             "comment": "Комментарий",
-            "tasks_active": "<b>ЗАДАНИЯ · активны {n}</b>",
-            "tasks_none_active": "<b>ЗАДАНИЯ</b> · активных нет",
+            "tasks_active": "<b>Текущие задания · {n}</b>",
+            "tasks_none_active": "<b>Текущие задания</b> · нет",
             "no_due": "срок не указан",
             "submitted": "сдано",
             "not_submitted": "не сдано",
             "past": "Прошедшие дедлайны",
-            "tasks_missing": "<b>ЗАДАНИЯ</b> · не найдены",
+            "tasks_missing": "<b>Задания</b> · пока нет",
         },
         "en": {
-            "title_prefix": "",
-            "teacher": "<b>Instructor:</b>",
-            "register": "REGISTER",
-            "grades": "GRADES",
-            "no_grades": "<b>GRADES</b> · none posted yet",
+            "teacher": "Instructor",
+            "register": "Register",
+            "grades": "Grades",
+            "no_grades": "<b>Grades</b> · none posted yet",
             "comment": "Feedback",
-            "tasks_active": "<b>ASSIGNMENTS · {n} active</b>",
-            "tasks_none_active": "<b>ASSIGNMENTS</b> · none active",
+            "tasks_active": "<b>Current assignments · {n}</b>",
+            "tasks_none_active": "<b>Current assignments</b> · none",
             "no_due": "no due date",
             "submitted": "submitted",
             "not_submitted": "not submitted",
             "past": "Past deadlines",
-            "tasks_missing": "<b>ASSIGNMENTS</b> · none found",
+            "tasks_missing": "<b>Assignments</b> · none yet",
         },
     }[norm]
-    course_name, separator, teacher_name = course.name.partition("|")
-    course_name = course_name.strip()
-    teacher_name = teacher_name.strip()
+    course_name, teacher_name = _course_title_and_teacher(course.name)
     course_title = _safe_anchor(course.url, course_name)
-    lines = [f"{labels['title_prefix']}<b>{course_title}</b>"]
-    if separator and teacher_name:
-        if norm == "kk":
-            lines.append(f"<b>{labels['teacher']}:</b> {_esc(teacher_name)}")
-        else:
-            lines.append(f"{labels['teacher']} {_esc(teacher_name)}")
+    lines = [f"<b>{course_title}</b>"]
+    if teacher_name:
+        lines.append(f"<b>{labels['teacher']}:</b> {_esc(teacher_name)}")
 
     register_grades = [
         g
@@ -1022,17 +1022,14 @@ def format_course_details(
         for item in sorted(active_assigns, key=_active_sort_key):
             due = as_utc(item.due_at)
             title_html = _safe_anchor(item.url, _display_title(item.title))
+            lines.append(f"• {title_html}")
             if due is None:
-                lines.append(f"  • {title_html} · <i>{labels['no_due']}</i>")
-            elif item.submitted:
-                lines.append(
-                    f"  • {title_html} — {_compact_dt(due, tz, now, lang=norm)} · <i>{labels['submitted']}</i>"
-                )
+                lines.append(f"  <i>{labels['no_due']}</i>")
             else:
-                lines.append(
-                    f"  • {title_html} — {_compact_dt(due, tz, now, lang=norm)}"
-                    f" · {_remaining_short(due, now, lang=norm)}"
+                status = (
+                    labels["submitted"] if item.submitted else _remaining_short(due, now, lang=norm)
                 )
+                lines.append(f"  {_compact_dt(due, tz, now, lang=norm)} · <i>{status}</i>")
         if past_assigns:
             past_assigns = sorted(
                 past_assigns, key=lambda item: -as_utc(item.due_at).timestamp()  # type: ignore[operator]
