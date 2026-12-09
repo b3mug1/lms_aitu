@@ -313,7 +313,7 @@ async def test_settings_ui_flow_language_notifications_deadlines_courses_quiet_c
         await dp.feed_update(bot, _cb_update(3, user_id, "set:lang:kk"))
         assert "Интерфейс тілі" in tg_session.edited_texts[-1]
         assert "Тіл жаңартылды" in tg_session.sent_texts[-1][1]
-        kb_texts = [btn.text for row in tg_session.sent_markups[-1].keyboard for btn in row]
+        kb_texts = [btn.text for row in tg_session.sent_markups[-1].inline_keyboard for btn in row]
         assert "Баптаулар" in kb_texts
         assert "Moodle қосу" in kb_texts
 
@@ -376,9 +376,30 @@ async def test_settings_ui_flow_language_notifications_deadlines_courses_quiet_c
         # 8. Switch language to English and verify UI + menus
         await dp.feed_update(bot, _cb_update(24, user_id, "set:lang:en"))
         assert "Language updated: English." in tg_session.sent_texts[-1][1]
-        en_kb = [btn.text for row in tg_session.sent_markups[-1].keyboard for btn in row]
+        en_kb = [btn.text for row in tg_session.sent_markups[-1].inline_keyboard for btn in row]
         assert "Settings" in en_kb
         assert "Deadlines" in en_kb
+
+        # Clicking an inline menu button on a bot-authored message still resolves the real student actor
+        tg_session.sent_texts.clear()
+        bot_authored_cb = Update(
+            update_id=260,
+            callback_query=CallbackQuery(
+                id="cb_actor",
+                from_user=User(id=user_id, is_bot=False, first_name="Student"),
+                chat_instance="inst",
+                data="menu:courses",
+                message=Message(
+                    message_id=260,
+                    date=datetime.now(timezone.utc),
+                    chat=Chat(id=user_id, type="private"),
+                    from_user=User(id=999999, is_bot=True, first_name="MoodleBot"),
+                    text="Welcome 70 90",
+                ),
+            ),
+        )
+        await dp.feed_update(bot, bot_authored_cb)
+        assert "Algorithms" in str(tg_session.sent_markups[-1])
 
         tg_session.sent_texts.clear()
         await dp.feed_update(bot, _msg_update(25, user_id, "Deadlines"))

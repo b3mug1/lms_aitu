@@ -14,10 +14,9 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    KeyboardButton,
     MenuButtonWebApp,
     Message,
-    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
     WebAppInfo,
 )
 from pydantic import SecretStr
@@ -99,6 +98,7 @@ from app.storage.repository import LMSRepository
 
 BOT_COMMANDS = [
     BotCommand(command="start", description="Открыть главное меню"),
+    BotCommand(command="menu", description="Показать меню кнопок"),
     BotCommand(command="connect", description="Подключить или обновить Moodle"),
     BotCommand(command="connect_device", description="Подключить расширение Moodle"),
     BotCommand(command="profile", description="Профиль студента"),
@@ -128,47 +128,47 @@ MENU_DISCONNECT = menu_label("disconnect", "ru")
 CHROME_EXTENSION_URL = "https://chromewebstore.google.com/detail/cnhkjobdoollegflkomfmendnmogjbaf?utm_source=item-share-cb"
 
 
-def build_main_menu(lang: str = "ru") -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(text=menu_label("deadlines", lang)),
-                KeyboardButton(text=menu_label("courses", lang)),
-            ],
-            [
-                KeyboardButton(text=menu_label("grades", lang)),
-                KeyboardButton(text=menu_label("scholarship", lang)),
-            ],
-            [
-                KeyboardButton(text=menu_label("check", lang)),
-                KeyboardButton(text=menu_label("status", lang)),
-            ],
-            [
-                KeyboardButton(text=menu_label("profile", lang)),
-                KeyboardButton(text=menu_label("settings", lang)),
-            ],
-            [KeyboardButton(text=menu_label("help", lang))],
-        ],
-        resize_keyboard=True,
-        input_field_placeholder=t("choose_action", lang),
-    )
+def build_main_menu(lang: str = "ru") -> InlineKeyboardMarkup:
+    style_map = {
+        "deadlines": "primary",
+        "courses": "primary",
+        "grades": "primary",
+        "scholarship": "primary",
+        "check": "success",
+    }
+    actions = ["deadlines", "courses", "grades", "scholarship", "check", "status", "profile", "settings", "help"]
+    rows = []
+    for index in range(0, len(actions), 2):
+        rows.append([
+            InlineKeyboardButton(
+                text=menu_label(action, lang),
+                callback_data=f"menu:{action}",
+                style=style_map.get(action),
+            )
+            for action in actions[index:index + 2]
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def build_connect_menu(lang: str = "ru") -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(text=menu_label("connect", lang)),
-                KeyboardButton(text=menu_label("connect_device", lang)),
-            ],
-            [
-                KeyboardButton(text=menu_label("settings", lang)),
-                KeyboardButton(text=menu_label("help", lang)),
-            ],
+def build_connect_menu(lang: str = "ru") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text=menu_label("connect", lang),
+                callback_data="menu:connect",
+                style="success",
+            ),
+            InlineKeyboardButton(
+                text=menu_label("connect_device", lang),
+                callback_data="menu:connect_device",
+                style="primary",
+            ),
         ],
-        resize_keyboard=True,
-        input_field_placeholder=t("choose_action", lang),
-    )
+        [
+            InlineKeyboardButton(text=menu_label("settings", lang), callback_data="menu:settings"),
+            InlineKeyboardButton(text=menu_label("help", lang), callback_data="menu:help"),
+        ],
+    ])
 
 
 MAIN_MENU = build_main_menu("ru")
@@ -185,7 +185,7 @@ _awaiting_session_refresh: dict[tuple[str, int], float] = {}
 async def _reply_chunked(
     message: Message,
     text: str,
-    reply_markup: InlineKeyboardMarkup | ReplyKeyboardMarkup | None = None,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> None:
     chunks = split_telegram_message(text)
     for idx, chunk in enumerate(chunks):
@@ -634,18 +634,19 @@ def create_bot_router(
                 pass
         return True, None
 
-    @router.message(Command("start", "help"))
+    @router.message(Command("start", "menu", "help"))
     @router.message(F.text.in_(menu_variants("help")))
     async def cmd_help(message: Message) -> None:
         if message.from_user is not None:
             _clear_awaiting_cookie(message.from_user.id)
-        if message.text and message.text.split(maxsplit=1)[0] == "/start":
+        if message.text and message.text.split(maxsplit=1)[0] in ("/start", "/menu"):
             if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
                 if (
                     settings.moodle_cookie_encryption_key is None
                     and not await _is_authorized_message(message)
                 ):
                     return
+                await message.answer("\u2063", reply_markup=ReplyKeyboardRemove())
                 prefs = await _get_prefs(message.from_user.id if message.from_user else None)
                 lang = prefs.language
                 connected = bool(
@@ -668,6 +669,7 @@ def create_bot_router(
                 return
             if not await _is_authorized_message(message):
                 return
+            await message.answer("\u2063", reply_markup=ReplyKeyboardRemove())
             owner_prefs = await _get_prefs(
                 message.from_user.id if message.from_user else settings.telegram_chat_id
             )
@@ -2032,6 +2034,51 @@ def create_bot_router(
         await message.answer(
             format_sync_status(state, prefs.tz_info(settings.tz_info), lang=lang)
         )
+
+    @router.callback_query(F.data.startswith("menu:"))
+    async def main_menu_callback(callback: CallbackQuery) -> None:
+        if not isinstance(callback.message, Message) or callback.from_user is None:
+            try:
+                await callback.answer()
+            except TelegramBadRequest:
+                pass
+            return
+        try:
+            await callback.answer()
+        except TelegramBadRequest:
+            pass
+        action = (callback.data or "").removeprefix("menu:")
+        bot_ref = callback.bot or callback.message.bot
+        actor_msg = callback.message.model_copy(
+            update={"from_user": callback.from_user, "text": f"/{action}"}
+        )
+        if bot_ref is not None:
+            actor_msg = actor_msg.as_(bot_ref)
+
+        if action == "main":
+            await cmd_help(actor_msg.model_copy(update={"text": "/menu"}).as_(bot_ref) if bot_ref is not None else actor_msg.model_copy(update={"text": "/menu"}))
+        elif action == "deadlines":
+            await cmd_deadlines(actor_msg, CommandObject(prefix="/", command="deadlines"))
+        elif action == "courses":
+            await menu_courses(actor_msg)
+        elif action == "grades":
+            await menu_grades(actor_msg)
+        elif action == "scholarship":
+            await cmd_scholarship(actor_msg)
+        elif action == "check":
+            await cmd_check(actor_msg)
+        elif action == "status":
+            await cmd_status(actor_msg)
+        elif action == "profile":
+            await cmd_profile(actor_msg)
+        elif action == "settings":
+            await cmd_settings(actor_msg)
+        elif action == "connect":
+            await cmd_connect(actor_msg)
+        elif action == "connect_device":
+            await cmd_connect_device(actor_msg)
+        elif action == "help":
+            await cmd_help(actor_msg)
 
     @router.message(F.text)
     async def unknown_text(message: Message) -> None:

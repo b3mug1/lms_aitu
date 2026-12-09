@@ -5,7 +5,6 @@ import asyncio
 import hashlib
 import logging
 import os
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,7 +13,7 @@ from bs4 import BeautifulSoup
 from sqlalchemy.engine import make_url
 
 from app.core.config import Settings
-from app.core.user_sessions import encode_owner_cookie, save_user_cookie
+from app.core.user_sessions import encode_owner_cookie
 from app.core.database import create_engine_and_session_factory
 from app.lms.moodle_web import (
     clean_html_text,

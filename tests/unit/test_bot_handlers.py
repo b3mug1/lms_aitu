@@ -9,7 +9,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ParseMode
 from aiogram.methods import AnswerCallbackQuery, DeleteMessage, EditMessageText, SendMessage, TelegramMethod
-from aiogram.types import CallbackQuery, Chat, Message, ReplyKeyboardMarkup, Update, User
+from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Update, User
 
 from app.bot.handlers import MAIN_MENU, create_bot_router
 from app.bot.sender import TelegramNotifier
@@ -175,13 +175,14 @@ async def test_bot_commands_and_chat_authorization(
     assert "Доступ ограничен" in tg_session.sent_texts[0][1]
     assert "111111" in tg_session.sent_texts[0][1]
 
-    # The main actions are visible immediately and work as text buttons.
+    # The main actions are visible immediately as inline buttons.
     tg_session.sent_texts.clear()
     tg_session.sent_markups.clear()
     await dp.feed_update(bot, _make_command_update(2, sample_settings.telegram_chat_id, "/start"))
-    assert "Предметы" in tg_session.sent_texts[0][1]
-    assert isinstance(tg_session.sent_markups[0], ReplyKeyboardMarkup)
-    assert tg_session.sent_markups[0] == MAIN_MENU
+    assert "Предметы" in tg_session.sent_texts[-1][1]
+    assert isinstance(tg_session.sent_markups[-1], InlineKeyboardMarkup)
+    assert tg_session.sent_markups[-1] == MAIN_MENU
+    assert tg_session.sent_markups[-2].remove_keyboard is True
 
     # 2. Authorized user runs /check -> bootstrap + deadline reminder + summary
     tg_session.sent_texts.clear()
@@ -249,6 +250,15 @@ async def test_bot_commands_and_chat_authorization(
     await dp.feed_update(bot, _make_command_update(15, sample_settings.telegram_chat_id, "Что-то другое"))
     assert "Выберите действие в меню" in tg_session.sent_texts[0][1]
     assert tg_session.sent_markups[-1] == MAIN_MENU
+
+    # Inline main menu callbacks trigger the corresponding views
+    tg_session.sent_texts.clear()
+    await dp.feed_update(bot, _make_callback_update(16, sample_settings.telegram_chat_id, "menu:deadlines"))
+    assert "Homework 1" in tg_session.sent_texts[-1][1]
+
+    tg_session.sent_texts.clear()
+    await dp.feed_update(bot, _make_callback_update(17, sample_settings.telegram_chat_id, "menu:scholarship"))
+    assert "Стипендия по предметам" in tg_session.sent_texts[-1][1]
 
     # 7. /setcookie updates cookie and persists in sync_state
     tg_session.sent_texts.clear()
