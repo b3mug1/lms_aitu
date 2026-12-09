@@ -90,7 +90,14 @@ jobs:
             sudo systemctl restart moodle-device-api moodle-bot
             test "$(systemctl is-active moodle-bot)" = "active"
             test "$(systemctl is-active moodle-device-api)" = "active"
-            dashboard_status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 https://moodle-api.b3mug1.dev/admin/api/metrics)
+            dashboard_status=""
+            for attempt in $(seq 1 15); do
+              dashboard_status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 https://moodle-api.b3mug1.dev/admin/api/metrics || true)
+              if [ "$dashboard_status" = "401" ]; then
+                break
+              fi
+              sleep 2
+            done
             test "$dashboard_status" = "401"
             for log in bot.log device-api.log; do
               if [ -s "$LOG_DIR/$log" ]; then
