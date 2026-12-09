@@ -1,0 +1,11 @@
+2026-12-09T10:00:01Z | WARNING  | app.moodle_device_api | Rejected Bearer secret_tok
+2026-12-09T18:23:21Z | INFO     | app.moodle_device_api | Dashboard expired-session reminder sent (targeted=1, sent=1, failed=0)
+2026-12-09T18:23:21Z | INFO     | app.moodle_device_api | Dashboard expired-session reminder sent (targeted=2, sent=1, failed=1)
+2026-12-09T18:23:22Z | INFO     | app.moodle_device_api | Dashboard expired-session reminder sent (targeted=0, sent=0, failed=0)
+2026-12-09T18:23:27Z | INFO     | app.moodle_device_api | Device pairing succeeded (moodle_user_id=11)
+2026-12-09T18:23:27Z | WARNING  | app.moodle_device_api | Device session rejected (HTTP 409): account mismatch
+2026-12-09T18:23:27Z | INFO     | app.moodle_device_api | Device session refresh succeeded (moodle_user_id=11)
+2026-12-09T18:23:27Z | WARNING  | app.moodle_device_api | Moodle verify request failed (attempt 1/2): RemoteProtocolError
+2026-12-09T18:23:28Z | INFO     | app.moodle_device_api | Device pairing succeeded (moodle_user_id=11)
+2026-12-09T18:23:28Z | INFO     | app.moodle_device_api | Device session refresh succeeded (moodle_user_id=11)
+2026-12-09T18:23:28Z | INFO     | app.moodle_device_api | Device session refresh succeeded (moodle_user_id=11)

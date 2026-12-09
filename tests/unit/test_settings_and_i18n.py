@@ -399,7 +399,8 @@ async def test_settings_ui_flow_language_notifications_deadlines_courses_quiet_c
             ),
         )
         await dp.feed_update(bot, bot_authored_cb)
-        assert "Algorithms" in str(tg_session.sent_markups[-1])
+        assert "Algorithms" in str(tg_session.edited_markups[-1])
+        assert not tg_session.sent_texts
 
         tg_session.sent_texts.clear()
         await dp.feed_update(bot, _msg_update(25, user_id, "Deadlines"))

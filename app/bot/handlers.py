@@ -193,6 +193,42 @@ async def _reply_chunked(
         await message.answer(chunk, reply_markup=markup)
 
 
+def _main_menu_back(lang: str) -> list[InlineKeyboardButton]:
+    return [InlineKeyboardButton(text=t("btn_back", lang), callback_data="menu:main")]
+
+
+async def _edit_menu_screen(
+    message: Message,
+    text: str,
+    reply_markup: InlineKeyboardMarkup,
+) -> None:
+    try:
+        await message.edit_text(text, reply_markup=reply_markup)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+
+
+async def _edit_menu_page(
+    message: Message,
+    text: str,
+    markup: InlineKeyboardMarkup,
+    *,
+    page: int,
+    callback_prefix: str,
+) -> None:
+    chunks = split_telegram_message(text)
+    page = min(max(page, 0), len(chunks) - 1)
+    if len(chunks) > 1:
+        navigation = [
+            InlineKeyboardButton(text=str(index + 1), callback_data=f"{callback_prefix}:{index}")
+            for index in (page - 1, page + 1)
+            if 0 <= index < len(chunks)
+        ]
+        markup = InlineKeyboardMarkup(inline_keyboard=[navigation, *markup.inline_keyboard])
+    await _edit_menu_screen(message, chunks[page], markup)
+
+
 def _build_courses_keyboard(courses: list[CourseDTO | CourseModel]) -> InlineKeyboardMarkup:
     rows = [
         [
@@ -533,8 +569,19 @@ def create_bot_router(
         *,
         refresh: bool = False,
         prefs: UserPreferences | None = None,
+        inline: bool = False,
     ) -> tuple[bool, LMSSnapshot | None]:
         """Load only the calling private user's Moodle account and live data."""
+        async def respond(text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
+            if inline:
+                rows = reply_markup.inline_keyboard if reply_markup else []
+                await _edit_menu_screen(
+                    message, text, InlineKeyboardMarkup(inline_keyboard=[*rows, _main_menu_back(lang)])
+                )
+            else:
+                await message.answer(text, reply_markup=reply_markup)
+
+        lang = prefs.language if prefs else "ru"
         is_owner = (
             message.chat.id == settings.telegram_chat_id
             or (message.from_user and message.from_user.id == settings.telegram_chat_id)
@@ -542,24 +589,19 @@ def create_bot_router(
         if is_owner:
             return False, None
         if message.chat.type != "private" or message.from_user is None:
-            await message.answer(t("use_private_chat", "ru"))
+            await respond(t("use_private_chat", lang))
             return True, None
         user_prefs = prefs or await _get_prefs(message.from_user.id)
         lang = user_prefs.language
         if settings.moodle_cookie_encryption_key is None:
-            await message.answer(t("personal_not_configured", lang))
+            await respond(t("personal_not_configured", lang))
             return True, None
         try:
             cookie = await load_user_cookie(settings, session_factory, message.from_user.id)
             if cookie is None:
-                await message.answer(
-                    t("moodle_not_connected", lang),
-                    reply_markup=build_connect_menu(lang),
-                )
-                return True, None
-            snapshot = await _fetch_user_snapshot(message.from_user.id, cookie, refresh=refresh)
-            _clear_awaiting_cookie(message.from_user.id)
-            return True, snapshot
+                snapshot = None
+            else:
+                snapshot = await _fetch_user_snapshot(message.from_user.id, cookie, refresh=refresh)
         except LMSAuthError:
             has_device = await has_paired_device(session_factory, message.from_user.id)
             text, markup = build_session_expired_prompt(
@@ -568,13 +610,19 @@ def create_bot_router(
                 device_api_enabled=bool(settings.moodle_device_api_url),
                 lang=lang,
             )
-            await message.answer(text, reply_markup=markup)
+            await respond(text, reply_markup=markup)
         except UserSessionError:
-            await message.answer(t("session_decrypt_failed", lang))
+            await respond(t("session_decrypt_failed", lang))
         except LMSError:
-            await message.answer(t("moodle_fetch_failed_check", lang))
+            await respond(t("moodle_fetch_failed_check", lang))
         except Exception:
-            await message.answer(t("moodle_fetch_failed", lang))
+            await respond(t("moodle_fetch_failed", lang))
+        else:
+            if snapshot is None:
+                await respond(t("moodle_not_connected", lang), build_connect_menu(lang))
+            else:
+                _clear_awaiting_cookie(message.from_user.id)
+            return True, snapshot
         return True, None
 
     async def _personal_callback_snapshot(
@@ -636,46 +684,51 @@ def create_bot_router(
 
     @router.message(Command("start", "menu", "help"))
     @router.message(F.text.in_(menu_variants("help")))
-    async def cmd_help(message: Message) -> None:
+    async def cmd_help(message: Message, *, inline: bool = False) -> None:
         if message.from_user is not None:
             _clear_awaiting_cookie(message.from_user.id)
-        if message.text and message.text.split(maxsplit=1)[0] in ("/start", "/menu"):
+        if inline or (message.text and message.text.split(maxsplit=1)[0] in ("/start", "/menu")):
+            respond = _edit_menu_screen if inline else Message.answer
             if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
                 if (
                     settings.moodle_cookie_encryption_key is None
                     and not await _is_authorized_message(message)
                 ):
                     return
-                await message.answer("\u2063", reply_markup=ReplyKeyboardRemove())
+                if not inline:
+                    await message.answer("\u2063", reply_markup=ReplyKeyboardRemove())
                 prefs = await _get_prefs(message.from_user.id if message.from_user else None)
                 lang = prefs.language
                 connected = bool(
                     message.from_user
                     and await user_account_exists(session_factory, message.from_user.id)
                 )
-                await sync_university_map_menu_button(
-                    message.bot, message.chat.id, settings, lang
-                )
+                if not inline:
+                    await sync_university_map_menu_button(message.bot, message.chat.id, settings, lang)
                 if connected:
-                    await message.answer(
+                    await respond(
+                        message,
                         t("start_connected", lang),
                         reply_markup=build_main_menu(lang),
                     )
                 else:
-                    await message.answer(
+                    await respond(
+                        message,
                         t("start_unconnected", lang, ext_url=CHROME_EXTENSION_URL),
                         reply_markup=build_connect_menu(lang),
                     )
                 return
             if not await _is_authorized_message(message):
                 return
-            await message.answer("\u2063", reply_markup=ReplyKeyboardRemove())
+            if not inline:
+                await message.answer("\u2063", reply_markup=ReplyKeyboardRemove())
             owner_prefs = await _get_prefs(
                 message.from_user.id if message.from_user else settings.telegram_chat_id
             )
-            await sync_university_map_menu_button(
-                message.bot, message.chat.id, settings, owner_prefs.language
-            )
+            if not inline:
+                await sync_university_map_menu_button(
+                    message.bot, message.chat.id, settings, owner_prefs.language
+                )
             async with session_factory() as session:
                 repo = LMSRepository(session)
                 state = await repo.get_or_create_sync_state()
@@ -693,7 +746,7 @@ def create_bot_router(
                     "Для загрузки дисциплин и активации уведомлений выберите «Проверить Moodle».\n"
                     "В разделе «Предметы» отображаются задания и ведомость оценок по каждому курсу."
                 )
-            await message.answer(text, reply_markup=MAIN_MENU)
+            await respond(message, text, reply_markup=MAIN_MENU)
             return
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
             if settings.moodle_cookie_encryption_key is None:
@@ -1521,17 +1574,20 @@ def create_bot_router(
             )
 
     @router.message(Command("deadlines"))
-    async def cmd_deadlines(message: Message, command: CommandObject) -> None:
+    @router.message(F.text.in_(menu_variants("deadlines")))
+    async def cmd_deadlines(
+        message: Message, command: CommandObject | None = None, *, page: int | None = None
+    ) -> None:
         prefs = await _get_prefs(
             message.from_user.id if message.from_user else message.chat.id
         )
         lang = prefs.language
         user_tz = prefs.tz_info(settings.tz_info)
-        personal, snapshot = await _personal_snapshot(message, prefs=prefs)
+        include_submitted = bool(command and (command.args or "").strip().lower() == "all")
+        personal, snapshot = await _personal_snapshot(message, prefs=prefs, inline=page is not None)
         if personal:
             if snapshot is None:
                 return
-            include_submitted = bool(command.args and command.args.strip().lower() == "all")
             now = datetime.now(timezone.utc)
             cutoff = now + timedelta(days=prefs.lookahead_days)
             assignments = [
@@ -1539,50 +1595,25 @@ def create_bot_router(
                 if (include_submitted or not (item.submitted and prefs.skip_submitted_deadlines))
                 and (item.due_at is None or now <= item.due_at <= cutoff)
             ]
-            await _reply_chunked(
+            await _render_deadlines(
                 message,
                 format_deadlines_list(
                     assignments, user_tz, now, include_submitted, lang=lang
                 ),
+                lang=lang,
+                page=page,
             )
             return
         if not await _is_authorized_message(message):
             return
-        include_submitted = bool(command.args and command.args.strip().lower() == "all")
-        await _show_deadlines(message, include_submitted, prefs=prefs)
-
-    @router.message(F.text.in_(menu_variants("deadlines")))
-    async def menu_deadlines(message: Message) -> None:
-        prefs = await _get_prefs(
-            message.from_user.id if message.from_user else message.chat.id
-        )
-        lang = prefs.language
-        user_tz = prefs.tz_info(settings.tz_info)
-        personal, snapshot = await _personal_snapshot(message, prefs=prefs)
-        if personal:
-            if snapshot is None:
-                return
-            now = datetime.now(timezone.utc)
-            cutoff = now + timedelta(days=prefs.lookahead_days)
-            assignments = [
-                item for item in snapshot.assignments
-                if not (item.submitted and prefs.skip_submitted_deadlines)
-                and (item.due_at is None or now <= item.due_at <= cutoff)
-            ]
-            await _reply_chunked(
-                message,
-                format_deadlines_list(assignments, user_tz, now, lang=lang),
-            )
-            return
-        if not await _is_authorized_message(message):
-            return
-        await _show_deadlines(message, False, prefs=prefs)
+        await _show_deadlines(message, include_submitted, prefs=prefs, page=page)
 
     async def _show_deadlines(
         message: Message,
         include_submitted: bool,
         *,
         prefs: UserPreferences | None = None,
+        page: int | None = None,
     ) -> None:
         user_prefs = prefs or default_preferences(settings)
         now = datetime.now(timezone.utc)
@@ -1593,7 +1624,7 @@ def create_bot_router(
                 lookahead_days=user_prefs.lookahead_days,
                 include_submitted=include_submitted,
             )
-        await _reply_chunked(
+        await _render_deadlines(
             message,
             format_deadlines_list(
                 items,
@@ -1602,6 +1633,22 @@ def create_bot_router(
                 include_submitted,
                 lang=user_prefs.language,
             ),
+            lang=user_prefs.language,
+            page=page,
+        )
+
+    async def _render_deadlines(
+        message: Message, text: str, *, lang: str, page: int | None
+    ) -> None:
+        if page is None:
+            await _reply_chunked(message, text)
+            return
+        await _edit_menu_page(
+            message,
+            text,
+            InlineKeyboardMarkup(inline_keyboard=[_main_menu_back(lang)]),
+            page=page,
+            callback_prefix="menu:deadlines",
         )
 
     @router.message(Command("grades", "courses"))
@@ -1754,39 +1801,47 @@ def create_bot_router(
         )
 
     @router.message(F.text.in_(menu_variants("courses")))
-    async def menu_courses(message: Message) -> None:
+    async def menu_courses(message: Message, *, inline: bool = False) -> None:
         prefs = await _get_prefs(
             message.from_user.id if message.from_user else message.chat.id
         )
         lang = prefs.language
-        personal, snapshot = await _personal_snapshot(message, prefs=prefs)
+        personal, snapshot = await _personal_snapshot(message, prefs=prefs, inline=inline)
         if personal:
             if snapshot is None:
                 return
-            await _render_courses(message, snapshot.courses, lang=lang)
+            await _render_courses(message, snapshot.courses, lang=lang, inline=inline)
             return
         if not await _is_authorized_message(message):
             return
-        await _show_courses(message, lang=lang)
+        await _show_courses(message, lang=lang, inline=inline)
 
-    async def _show_courses(message: Message, *, lang: str = "ru") -> None:
+    async def _show_courses(message: Message, *, lang: str = "ru", inline: bool = False) -> None:
         async with session_factory() as session:
             repo = LMSRepository(session)
             courses = await repo.list_courses()
 
-        await _render_courses(message, courses, lang=lang)
+        await _render_courses(message, courses, lang=lang, inline=inline)
 
     async def _render_courses(
-        message: Message, courses: list[CourseDTO | CourseModel], *, lang: str = "ru"
+        message: Message,
+        courses: list[CourseDTO | CourseModel],
+        *,
+        lang: str = "ru",
+        inline: bool = False,
     ) -> None:
-        if not courses:
-            await message.answer(t("courses_empty_hint", lang))
-            return
-
-        await message.answer(
-            t("courses_pick_prompt", lang, count=len(courses)),
-            reply_markup=_build_courses_keyboard(courses),
+        text = (
+            t("courses_pick_prompt", lang, count=len(courses))
+            if courses else t("courses_empty_hint", lang)
         )
+        markup = _build_courses_keyboard(courses) if courses else None
+        if inline:
+            rows = markup.inline_keyboard if markup else []
+            await _edit_menu_screen(
+                message, text, InlineKeyboardMarkup(inline_keyboard=[*rows, _main_menu_back(lang)])
+            )
+        else:
+            await message.answer(text, reply_markup=markup)
 
     @router.callback_query(F.data == "courses:list")
     async def cb_courses_list(callback: CallbackQuery) -> None:
@@ -1806,16 +1861,7 @@ def create_bot_router(
 
         msg = callback.message
         if isinstance(msg, Message):
-            if not courses:
-                await msg.edit_text(t("courses_empty_hint", lang))
-            else:
-                try:
-                    await msg.edit_text(
-                        t("courses_pick_prompt", lang, count=len(courses)),
-                        reply_markup=_build_courses_keyboard(courses),
-                    )
-                except TelegramBadRequest:
-                    pass
+            await _render_courses(msg, courses, lang=lang, inline=True)
         try:
             await callback.answer()
         except TelegramBadRequest:
@@ -1831,9 +1877,10 @@ def create_bot_router(
             return
         if not personal and not await _is_authorized_callback(callback):
             return
-        raw_id = (callback.data or "").split(":", 1)[1]
+        raw_id, _, raw_page = (callback.data or "").removeprefix("course:").partition(":")
         try:
             course_id = int(raw_id)
+            page = int(raw_page) if raw_page else 0
         except ValueError:
             await callback.answer(t("invalid_course_id", lang), show_alert=True)
             return
@@ -1863,17 +1910,9 @@ def create_bot_router(
 
         msg = callback.message
         if isinstance(msg, Message):
-            chunks = split_telegram_message(text)
-            try:
-                if len(chunks) == 1:
-                    await msg.edit_text(chunks[0], reply_markup=back_markup)
-                else:
-                    await msg.edit_text(chunks[0])
-                    for idx, chunk in enumerate(chunks[1:], start=1):
-                        markup = back_markup if idx == len(chunks) - 1 else None
-                        await msg.answer(chunk, reply_markup=markup)
-            except TelegramBadRequest:
-                pass
+            await _edit_menu_page(
+                msg, text, back_markup, page=page, callback_prefix=f"course:{course_id}"
+            )
         try:
             await callback.answer()
         except TelegramBadRequest:
@@ -2047,7 +2086,7 @@ def create_bot_router(
             await callback.answer()
         except TelegramBadRequest:
             pass
-        action = (callback.data or "").removeprefix("menu:")
+        action, _, raw_page = (callback.data or "").removeprefix("menu:").partition(":")
         bot_ref = callback.bot or callback.message.bot
         actor_msg = callback.message.model_copy(
             update={"from_user": callback.from_user, "text": f"/{action}"}
@@ -2056,11 +2095,15 @@ def create_bot_router(
             actor_msg = actor_msg.as_(bot_ref)
 
         if action == "main":
-            await cmd_help(actor_msg.model_copy(update={"text": "/menu"}).as_(bot_ref) if bot_ref is not None else actor_msg.model_copy(update={"text": "/menu"}))
+            await cmd_help(actor_msg, inline=True)
         elif action == "deadlines":
-            await cmd_deadlines(actor_msg, CommandObject(prefix="/", command="deadlines"))
+            try:
+                page = int(raw_page) if raw_page else 0
+            except ValueError:
+                return
+            await cmd_deadlines(actor_msg, page=page)
         elif action == "courses":
-            await menu_courses(actor_msg)
+            await menu_courses(actor_msg, inline=True)
         elif action == "grades":
             await menu_grades(actor_msg)
         elif action == "scholarship":
