@@ -132,7 +132,7 @@ def test_analyze_course_scholarship() -> None:
     assert "Midterm" in summary
     assert "Endterm" in summary
     assert "66.2" in summary or "66.3" in summary
-    assert "летник" in summary.lower()
+    assert "0–24 — летний семестр" in summary
     assert "пересдача" in summary.lower()
 
 
@@ -294,4 +294,4 @@ def test_zero_grades_and_completed_total_below_50() -> None:
 
     summary = format_courses_scholarship_summary([zero_final_placeholder, low_total_completed])
     assert "Для повышенной стипендии (90+)" in summary
-    assert "Есть предмет с летником" in summary
+    assert "Есть предмет на летний семестр" in summary

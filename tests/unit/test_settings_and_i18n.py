@@ -367,7 +367,7 @@ async def test_settings_ui_flow_language_notifications_deadlines_courses_quiet_c
         # 7. Kazakh views check (Courses, Deadlines, Scholarship, Profile)
         tg_session.sent_texts.clear()
         await dp.feed_update(bot, _msg_update(22, user_id, "Мерзімдер"))
-        assert "АЛДАҒЫ МЕРЗІМДЕР" in tg_session.sent_texts[-1][1]
+        assert "Алдағы мерзімдер" in tg_session.sent_texts[-1][1]
 
         tg_session.sent_texts.clear()
         await dp.feed_update(bot, _msg_update(23, user_id, "Шәкіртақы"))
