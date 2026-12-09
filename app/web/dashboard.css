@@ -354,6 +354,98 @@ h1 {
   word-break: break-word;
 }
 
+.expired-panel {
+  margin-top: 14px;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--line));
+}
+
+.expired-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--warn-tint) 45%, var(--panel));
+}
+
+.expired-header .console-title-row h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.count-pill-warn {
+  border-color: color-mix(in srgb, var(--warn) 35%, var(--line));
+  background: var(--warn-tint);
+  color: var(--warn);
+}
+
+.expired-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.expired-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.4fr) minmax(150px, 1fr) 120px minmax(170px, 1fr);
+  align-items: center;
+  gap: 10px 14px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.expired-row:last-child {
+  border-bottom: 0;
+}
+
+.expired-user {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.expired-name {
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.expired-group {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-alt);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.expired-ids,
+.expired-times {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.expired-source {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--panel-alt);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.expired-source[data-device="true"] {
+  background: var(--signal-tint);
+  color: var(--signal);
+}
+
 .console-panel {
   margin-top: 14px;
   overflow: hidden;
@@ -570,6 +662,10 @@ h1 {
   .log-logger {
     display: none;
   }
+
+  .expired-row {
+    grid-template-columns: 1fr auto;
+  }
 }
 
 @media (max-width: 640px) {
@@ -618,6 +714,12 @@ h1 {
 
   .log-message {
     grid-column: 1 / -1;
+  }
+
+  .expired-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    padding: 12px;
   }
 }
 

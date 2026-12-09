@@ -18,6 +18,10 @@ const lastSuccess = document.querySelector("#last-success");
 const personalCheckHint = document.querySelector("#personal-check-hint");
 const syncErrorBanner = document.querySelector("#sync-error-banner");
 const syncErrorText = document.querySelector("#sync-error-text");
+const expiredPanel = document.querySelector("#expired-panel");
+const expiredCount = document.querySelector("#expired-count");
+const expiredList = document.querySelector("#expired-list");
+const toggleExpiredButton = document.querySelector("#toggle-expired-button");
 const logsList = document.querySelector("#logs-list");
 const logsEmpty = document.querySelector("#logs-empty");
 const logsCount = document.querySelector("#logs-count");
@@ -36,6 +40,7 @@ let selectedService = "all";
 let selectedLevel = "ALL";
 let searchQuery = "";
 let cachedEntries = [];
+let expiredCollapsed = false;
 
 function formatTimeShort(iso) {
   if (!iso) return "—";
@@ -73,6 +78,60 @@ function pluralRu(count, forms) {
 function setBadge(state, label) {
   statusBadge.dataset.state = state;
   statusLabel.textContent = label;
+}
+
+function renderExpiredUsers(users) {
+  if (!Array.isArray(users) || users.length === 0) {
+    expiredPanel.hidden = true;
+    expiredList.replaceChildren();
+    return;
+  }
+  expiredPanel.hidden = false;
+  expiredCount.textContent = String(users.length);
+  expiredList.hidden = expiredCollapsed;
+  toggleExpiredButton.setAttribute("aria-expanded", String(!expiredCollapsed));
+  toggleExpiredButton.textContent = expiredCollapsed ? "Показать" : "Свернуть";
+
+  const fragment = document.createDocumentFragment();
+  for (const user of users) {
+    const row = document.createElement("div");
+    row.className = "expired-row";
+
+    const userEl = document.createElement("div");
+    userEl.className = "expired-user";
+    const nameEl = document.createElement("span");
+    nameEl.className = "expired-name";
+    nameEl.textContent = user.user_fullname || `Пользователь #${user.telegram_user_id}`;
+    userEl.appendChild(nameEl);
+    if (user.user_group) {
+      const groupEl = document.createElement("span");
+      groupEl.className = "expired-group";
+      groupEl.textContent = user.user_group;
+      userEl.appendChild(groupEl);
+    }
+
+    const idsEl = document.createElement("span");
+    idsEl.className = "expired-ids";
+    idsEl.textContent = user.moodle_user_id
+      ? `TG ${user.telegram_user_id} · Moodle ${user.moodle_user_id}`
+      : `TG ${user.telegram_user_id}`;
+
+    const sourceEl = document.createElement("span");
+    sourceEl.className = "expired-source";
+    sourceEl.dataset.device = String(Boolean(user.has_device));
+    sourceEl.textContent = user.has_device ? "Расширение" : "Вручную";
+
+    const timesEl = document.createElement("span");
+    timesEl.className = "expired-times";
+    const checked = user.last_checked_at ? formatDateTime(user.last_checked_at) : "—";
+    const updated = user.updated_at ? formatDateTime(user.updated_at) : "—";
+    timesEl.textContent = `проверка: ${checked}`;
+    timesEl.title = `Обновление cookie: ${updated}`;
+
+    row.append(userEl, idsEl, sourceEl, timesEl);
+    fragment.appendChild(row);
+  }
+  expiredList.replaceChildren(fragment);
 }
 
 function showLogin(error = "") {
@@ -211,6 +270,7 @@ async function loadAll(candidateToken = token) {
   }
 
   cachedEntries = Array.isArray(logsPayload.entries) ? logsPayload.entries : [];
+  renderExpiredUsers(logsPayload.expired_users);
   renderLogs();
 
   updatedAt.textContent = `Обновлено в ${formatTimeShort(metrics.updated_at)} (интервал 10 с)`;
@@ -264,6 +324,12 @@ loginForm.addEventListener("submit", (event) => {
 
 refreshButton.addEventListener("click", () => void refreshAll());
 logoutButton.addEventListener("click", () => showLogin());
+toggleExpiredButton.addEventListener("click", () => {
+  expiredCollapsed = !expiredCollapsed;
+  expiredList.hidden = expiredCollapsed;
+  toggleExpiredButton.setAttribute("aria-expanded", String(!expiredCollapsed));
+  toggleExpiredButton.textContent = expiredCollapsed ? "Показать" : "Свернуть";
+});
 
 pauseButton.addEventListener("click", () => {
   paused = !paused;

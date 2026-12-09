@@ -289,14 +289,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         now = datetime.now(timezone.utc)
         async with factory() as session:
             sync_state = await session.get(SyncStateModel, 1)
-            expired_accounts = await session.scalar(
-                select(func.count())
-                .select_from(MoodleUserAccountModel)
-                .where(MoodleUserAccountModel.expired_notified.is_(True))
-            )
+            expired_rows = (
+                await session.execute(
+                    select(
+                        MoodleUserAccountModel,
+                        PersonalSyncStateModel.last_checked_at,
+                        MoodleDeviceModel.moodle_user_id,
+                        MoodleDeviceModel.device_hash,
+                    )
+                    .outerjoin(
+                        PersonalSyncStateModel,
+                        PersonalSyncStateModel.telegram_user_id
+                        == MoodleUserAccountModel.telegram_user_id,
+                    )
+                    .outerjoin(
+                        MoodleDeviceModel,
+                        MoodleDeviceModel.telegram_user_id
+                        == MoodleUserAccountModel.telegram_user_id,
+                    )
+                    .where(MoodleUserAccountModel.expired_notified.is_(True))
+                    .order_by(
+                        PersonalSyncStateModel.last_checked_at.desc().nullslast(),
+                        MoodleUserAccountModel.updated_at.desc(),
+                    )
+                )
+            ).all()
             personal_last_checked = await session.scalar(
                 select(func.max(PersonalSyncStateModel.last_checked_at))
             )
+
+        expired_users = [
+            {
+                "telegram_user_id": account.telegram_user_id,
+                "user_fullname": account.user_fullname,
+                "user_group": account.user_group,
+                "moodle_user_id": moodle_user_id,
+                "has_device": bool(device_hash),
+                "updated_at": as_utc(account.updated_at).isoformat() if account.updated_at else None,
+                "last_checked_at": as_utc(last_checked_at).isoformat() if last_checked_at else None,
+            }
+            for account, last_checked_at, moodle_user_id, device_hash in expired_rows
+        ]
 
         sync_summary = {
             "initialized": bool(sync_state.initialized) if sync_state else False,
@@ -313,7 +346,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
             "consecutive_errors": int(sync_state.consecutive_errors) if sync_state else 0,
             "last_error": sync_state.last_error if sync_state else None,
-            "personal_expired_accounts": int(expired_accounts or 0),
+            "personal_expired_accounts": len(expired_users),
             "personal_last_checked_at": (
                 as_utc(personal_last_checked).isoformat() if personal_last_checked else None
             ),
@@ -328,6 +361,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {
                 "entries": entries,
                 "sync": sync_summary,
+                "expired_users": expired_users,
                 "updated_at": now.isoformat(),
             },
             headers={"Cache-Control": "no-store"},

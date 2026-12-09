@@ -118,7 +118,7 @@ async def test_dashboard_requires_token_and_returns_aggregate_recent_counts(
 
 @pytest.mark.asyncio
 async def test_dashboard_logs_requires_token_filters_and_redacts(tmp_path, sample_settings):
-    from app.storage.models import SyncStateModel
+    from app.storage.models import MoodleDeviceModel, PersonalSyncStateModel, SyncStateModel
 
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
@@ -153,14 +153,36 @@ async def test_dashboard_logs_requires_token_filters_and_redacts(tmp_path, sampl
             transport=httpx.ASGITransport(app=api), base_url="https://bot.example.edu"
         ) as client:
             async with factory.begin() as session:
-                session.add(
-                    SyncStateModel(
-                        id=1,
-                        initialized=True,
-                        active_mode="cookie",
-                        consecutive_errors=2,
-                        last_error="Transient error",
-                    )
+                now = datetime.now(UTC)
+                session.add_all(
+                    [
+                        SyncStateModel(
+                            id=1,
+                            initialized=True,
+                            active_mode="cookie",
+                            consecutive_errors=2,
+                            last_error="Transient error",
+                        ),
+                        MoodleUserAccountModel(
+                            telegram_user_id=501,
+                            encrypted_cookie="secret-cookie",
+                            user_fullname="Amina T",
+                            user_group="SE-2401",
+                            expired_notified=True,
+                        ),
+                        MoodleUserAccountModel(
+                            telegram_user_id=502,
+                            encrypted_cookie="active-cookie",
+                            user_fullname="Active Student",
+                            expired_notified=False,
+                        ),
+                        PersonalSyncStateModel(telegram_user_id=501, last_checked_at=now),
+                        MoodleDeviceModel(
+                            telegram_user_id=501,
+                            device_hash="devhash",
+                            moodle_user_id=17565,
+                        ),
+                    ]
                 )
 
             assert (await client.get("/admin/api/logs")).status_code == 401
@@ -171,6 +193,15 @@ async def test_dashboard_logs_requires_token_filters_and_redacts(tmp_path, sampl
             data = all_resp.json()
             assert data["sync"]["consecutive_errors"] == 2
             assert data["sync"]["active_mode"] == "cookie"
+            assert data["sync"]["personal_expired_accounts"] == 1
+            assert len(data["expired_users"]) == 1
+            assert data["expired_users"][0]["telegram_user_id"] == 501
+            assert data["expired_users"][0]["user_fullname"] == "Amina T"
+            assert data["expired_users"][0]["user_group"] == "SE-2401"
+            assert data["expired_users"][0]["moodle_user_id"] == 17565
+            assert data["expired_users"][0]["has_device"] is True
+            assert "encrypted_cookie" not in data["expired_users"][0]
+            assert "device_hash" not in data["expired_users"][0]
             assert [e["service"] for e in data["entries"]] == ["bot", "device-api", "bot"]
             assert "secret123" not in data["entries"][2]["message"]
             assert "MoodleSession=[redacted]" in data["entries"][2]["message"]
