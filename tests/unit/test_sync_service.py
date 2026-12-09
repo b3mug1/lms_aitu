@@ -542,6 +542,14 @@ async def test_new_cookie_is_saved_only_after_successful_moodle_check(
     db_session_factory,
     fixed_now: datetime,
 ) -> None:
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
+    from app.core.user_sessions import decode_owner_cookie
+
+    settings = sample_settings.model_copy(
+        update={"moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode())}
+    )
     snapshot = LMSSnapshot(
         fetched_at=fixed_now,
         mode="cookie",
@@ -556,7 +564,7 @@ async def test_new_cookie_is_saved_only_after_successful_moodle_check(
         ]
     )
     service = SyncService(
-        sample_settings,
+        settings,
         client,
         db_session_factory,
         RecordingSender(),
@@ -574,7 +582,8 @@ async def test_new_cookie_is_saved_only_after_successful_moodle_check(
     assert succeeded.ok is True
     async with db_session_factory() as session:
         state = await LMSRepository(session).get_or_create_sync_state()
-        assert state.session_cookie == "valid"
+        assert state.session_cookie.startswith("enc:")
+        assert decode_owner_cookie(settings, state.session_cookie) == "valid"
         assert state.consecutive_errors == 0
 
 

@@ -101,6 +101,15 @@ async def test_device_api_enforces_body_limit_security_headers_and_rate_limit(tm
             assert oversized.headers["x-content-type-options"] == "nosniff"
             assert oversized.headers["x-frame-options"] == "DENY"
 
+            async def oversized_chunks():
+                yield b"a" * 4096
+                yield b"b" * 4097
+                pytest.fail("The server continued reading after the body exceeded its limit")
+
+            chunked = await client.post("/v1/pair", content=oversized_chunks())
+            assert chunked.status_code == 413
+            assert chunked.headers["strict-transport-security"] == "max-age=31536000"
+
             # Rapid invalid requests trigger 429 rate limit
             statuses = []
             for _ in range(32):

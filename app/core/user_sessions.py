@@ -29,10 +29,8 @@ def is_valid_cookie_format(cookie: str) -> bool:
 
 
 def encode_owner_cookie(settings: Settings, cookie: str | None) -> str | None:
-    """Encrypt owner session_cookie when MOODLE_COOKIE_ENCRYPTION_KEY is configured."""
+    """Encrypt the owner cookie before persisting it."""
     if not cookie:
-        return cookie
-    if settings.moodle_cookie_encryption_key is None:
         return cookie
     return f"{_ENCRYPTED_COOKIE_PREFIX}{encrypt_cookie(settings, cookie)}"
 
@@ -43,6 +41,8 @@ def decode_owner_cookie(settings: Settings, stored: str | None) -> str | None:
         return stored
     if stored.startswith(_ENCRYPTED_COOKIE_PREFIX):
         return decrypt_cookie(settings, stored[len(_ENCRYPTED_COOKIE_PREFIX) :])
+    if settings.moodle_cookie_encryption_key is None:
+        raise UserSessionError("Legacy owner session requires an encryption key")
     return stored
 
 

@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import re
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import func, select, update
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
@@ -49,6 +50,7 @@ _MAX_MOODLE_HTML_BYTES = 2_000_000
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX_REQUESTS = 30
 _RATE_LIMIT_MAX_TOKEN_REQUESTS = 12
+_RATE_LIMIT_MAX_KEYS = 10_000
 _ACTIVITY_WINDOW = timedelta(minutes=5)
 _DASHBOARD_ASSETS = Path(__file__).parent / "web"
 _VERIFY_USER_AGENT = (
@@ -65,18 +67,66 @@ class _SlidingWindowLimiter:
     def __init__(self, max_requests: int, window_seconds: float) -> None:
         self._max_requests = max_requests
         self._window_seconds = window_seconds
-        self._events: dict[str, deque[float]] = defaultdict(deque)
+        self._events: OrderedDict[str, deque[float]] = OrderedDict()
 
     def allow(self, key: str, now: float | None = None) -> bool:
         ts = monotonic() if now is None else now
-        bucket = self._events[key]
         cutoff = ts - self._window_seconds
+        while self._events:
+            oldest = next(iter(self._events))
+            if self._events[oldest][-1] > cutoff:
+                break
+            self._events.popitem(last=False)
+        bucket = self._events.get(key)
+        if bucket is None:
+            if len(self._events) >= _RATE_LIMIT_MAX_KEYS:
+                return False
+            bucket = self._events[key] = deque()
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
         if len(bucket) >= self._max_requests:
             return False
         bucket.append(ts)
+        self._events.move_to_end(key)
         return True
+
+
+class _RequestBodyLimit:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > _MAX_REQUEST_BODY_BYTES:
+                response = JSONResponse(
+                    {"detail": "Payload too large"}, status_code=413,
+                    headers={"Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
+
+        pending = True
+
+        async def bounded_receive():
+            nonlocal pending
+            if pending:
+                pending = False
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return await receive()
+
+        await self.app(scope, bounded_receive, send)
 
 
 class SessionUpdate(BaseModel):
@@ -245,6 +295,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await engine.dispose()
 
     api = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    api.add_middleware(_RequestBodyLimit)
     ip_limiter = _SlidingWindowLimiter(_RATE_LIMIT_MAX_REQUESTS, _RATE_LIMIT_WINDOW_SECONDS)
     token_limiter = _SlidingWindowLimiter(_RATE_LIMIT_MAX_TOKEN_REQUESTS, _RATE_LIMIT_WINDOW_SECONDS)
     verify_semaphore = asyncio.Semaphore(10)
@@ -262,8 +313,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     too_large = int(raw_len) > _MAX_REQUEST_BODY_BYTES
                 except ValueError:
                     too_large = True
-            if not too_large and len(await request.body()) > _MAX_REQUEST_BODY_BYTES:
-                too_large = True
             if too_large:
                 resp = JSONResponse({"detail": "Payload too large"}, status_code=413)
             else:
@@ -272,6 +321,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.scheme == "https":
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         resp.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'self'; style-src 'self'; "

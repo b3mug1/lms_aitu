@@ -1,4 +1,4 @@
-name: AI Guarded Auto-Heal (Level 3)
+name: AI Patch Review
 
 on:
   repository_dispatch:
@@ -14,11 +14,10 @@ on:
         default: "app/lms/moodle_web.py"
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  autofix-and-deploy:
+  prepare-review:
     runs-on: ubuntu-latest
     concurrency:
       group: ai-autoheal-main
@@ -27,18 +26,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 50
-
-      - name: Enforce hourly auto-deploy rate limit
-        env:
-          MAX_DEPLOYS_PER_HOUR: ${{ github.event.client_payload.max_deploys_per_hour || '2' }}
-        run: |
-          RECENT=$(git log --since="1 hour ago" --grep="^chore(autofix):" --oneline | wc -l)
-          echo "Recent autofix commits in last hour: $RECENT (limit: $MAX_DEPLOYS_PER_HOUR)"
-          if [ "$RECENT" -ge "$MAX_DEPLOYS_PER_HOUR" ]; then
-            echo "::error::Hourly autofix deploy limit reached ($RECENT >= $MAX_DEPLOYS_PER_HOUR)"
-            exit 1
-          fi
+          persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -70,7 +58,6 @@ jobs:
 
           if os.environ["EVENT_NAME"] == "repository_dispatch":
               payload = json.loads(os.environ["DISPATCH_PAYLOAD"])
-              Path("/tmp/patch.json").write_text(json.dumps(payload), encoding="utf-8")
           else:
               target = normalize_repo_path(os.environ["INPUT_TARGET"])
               if not target or not is_whitelisted_autofix_path(target):
@@ -96,119 +83,16 @@ jobs:
                   "diagnosis": res.diagnosis,
                   "summary": res.summary or "parser fix",
               }
-              Path("/tmp/patch.json").write_text(json.dumps(payload), encoding="utf-8")
+          proposal = {key: payload.get(key) for key in ("target_file", "search_block", "replace_block")}
+          Path("/tmp/patch.json").write_text(json.dumps(proposal), encoding="utf-8")
           PY
 
-      - name: Validate strict whitelist, AST safety, and apply patch
-        run: |
-          python -m app.core.ai_healer --payload-file /tmp/patch.json --apply
+      - name: Validate candidate without applying it
+        run: python -m app.core.ai_healer --payload-file /tmp/patch.json
 
-      - name: Verify only whitelisted parser files were modified
-        run: |
-          CHANGED=$(git diff --name-only)
-          echo "Changed files:"
-          echo "$CHANGED"
-          if [ -z "$CHANGED" ]; then
-            echo "::error::No files modified"
-            exit 1
-          fi
-          while IFS= read -r file; do
-            case "$file" in
-              app/lms/moodle_web.py|app/lms/utils.py|app/lms/moodle_rest.py|app/notifications/attendance.py|app/notifications/course_files.py)
-                ;;
-              *)
-                echo "::error::Forbidden file modified: $file"
-                exit 1
-                ;;
-            esac
-          done <<< "$CHANGED"
-
-      - name: Run linter and full test suite
-        run: |
-          ruff check --select E,F,W --ignore E501 app tests
-          pytest -v
-
-      - name: Create PR and auto-merge to main
-        id: pr
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          BRANCH="autofix/$(date +%Y%m%d-%H%M%S)"
-          SUMMARY=$(python -c 'import json; print((json.load(open("/tmp/patch.json")).get("summary") or "safe parser fix")[:60])')
-          git config user.name "aitulms-autoheal[bot]"
-          git config user.email "autoheal-bot@users.noreply.github.com"
-          git checkout -b "$BRANCH"
-          git add -u
-          git commit -m "chore(autofix): $SUMMARY"
-          git push -u origin "$BRANCH"
-          PR_URL=$(gh pr create --base main --head "$BRANCH" --title "chore(autofix): $SUMMARY" --body "Automated Level-3 AI parser fix verified against whitelist, AST rules, ruff, and full pytest suite.")
-          echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
-          gh pr merge "$PR_URL" --squash --delete-branch
-          echo "merged=true" >> "$GITHUB_OUTPUT"
-
-      - name: Redeploy verified main to EC2
-        if: steps.pr.outputs.merged == 'true' && secrets.EC2_HOST != '' && secrets.EC2_SSH_KEY != ''
-        env:
-          EC2_HOST: ${{ secrets.EC2_HOST }}
-          EC2_USER: ${{ secrets.EC2_USER || 'ubuntu' }}
-          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
-        run: |
-          git fetch origin main
-          git checkout origin/main
-          mkdir -p ~/.ssh
-          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          tar -czf /tmp/autofix-release.tar.gz app pyproject.toml README.md .env.example scripts docker-compose.yml Dockerfile
-          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new /tmp/autofix-release.tar.gz "$EC2_USER@$EC2_HOST:/tmp/autofix-release.tar.gz"
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$EC2_USER@$EC2_HOST" 'bash -s' <<'REMOTE'
-            set -euo pipefail
-            TARGET="/home/ubuntu/moodle_tg_notifier"
-            STAGE=$(mktemp -d)
-            trap 'rm -rf "$STAGE" /tmp/autofix-release.tar.gz' EXIT
-            tar -C "$TARGET" -czf "/home/ubuntu/.moodle-notifier-rollback-$(date +%Y%m%d-%H%M%S)-autofix.tar.gz" app pyproject.toml README.md .env.example scripts docker-compose.yml Dockerfile
-            tar -xzf /tmp/autofix-release.tar.gz -C "$STAGE"
-            rm -rf "$TARGET/app"
-            cp -a "$STAGE/app" "$TARGET/app"
-            sudo systemctl restart moodle-device-api moodle-bot
-            sleep 5
-            test "$(systemctl is-active moodle-bot)" = "active"
-            test "$(systemctl is-active moodle-device-api)" = "active"
-          REMOTE
-
-      - name: Notify owner in Telegram
-        if: always() && secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != ''
-        env:
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          JOB_STATUS: ${{ job.status }}
-          PR_URL: ${{ steps.pr.outputs.pr_url }}
-        run: |
-          python - <<'PY'
-          import json, os, httpx
-          from html import escape
-          status = os.environ["JOB_STATUS"]
-          pr_url = escape(os.environ.get("PR_URL", ""))
-          patch_info = json.loads(open("/tmp/patch.json").read()) if os.path.exists("/tmp/patch.json") else {}
-          target = escape(str(patch_info.get("target_file", "-")))
-          diag = escape(str(patch_info.get("diagnosis", ""))[:400])
-          if status == "success":
-              text = (
-                  "<b>ИИ авто-фикс · Деплой выполнен</b>\n\n"
-                  f"<b>Файл:</b> <code>{target}</code>\n"
-                  f"<b>Диагноз:</b> {diag}\n"
-                  f"<b>PR и авто-мерж:</b> {pr_url}\n"
-                  "<b>Статус:</b> Все тесты pytest пройдены, сервисы на сервере перезапущены."
-              )
-          else:
-              text = (
-                  "<b>ИИ авто-фикс · Автоматический откат/отмена</b>\n\n"
-                  f"<b>Статус CI:</b> {escape(status)}\n"
-                  f"<b>Файл:</b> <code>{target}</code>\n"
-                  "Авто-мерж и редеплой не выполнены; продакшен не затронут."
-              )
-          httpx.post(
-              f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/sendMessage",
-              json={"chat_id": int(os.environ["CHAT_ID"]), "text": text, "parse_mode": "HTML"},
-              timeout=15,
-          )
-          PY
+      - name: Upload proposal for manual review
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-patch-proposal
+          path: /tmp/patch.json
+          retention-days: 7

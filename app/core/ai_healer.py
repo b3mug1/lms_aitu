@@ -551,7 +551,6 @@ async def run_ai_heal_cycle(
         target_path: str | None = None
         diff_text = ""
         block_reason = ""
-        deployed_flag = False
 
         if settings.ai_autofix_enabled and analysis.fixable:
             if recent_deploys >= settings.ai_max_deploys_per_hour:
@@ -602,7 +601,6 @@ async def run_ai_heal_cycle(
                                 },
                             )
                             status = "dispatched"
-                            deployed_flag = True
                             stats["dispatched"] += 1
                         except Exception as exc:
                             status = "failed"
@@ -613,7 +611,7 @@ async def run_ai_heal_cycle(
                         diff_text = check.diff_text
                         block_reason = (
                             "Патч прошёл проверку, но AI_GITHUB_REPO/AI_GITHUB_TOKEN не заданы "
-                            "(авто-мерж требует CI)."
+                            "(отправка на ручную проверку требует CI)."
                         )
 
         if status == "diagnosed":
@@ -630,7 +628,7 @@ async def run_ai_heal_cycle(
                     status=status,
                     diagnosis=analysis.diagnosis[:1500],
                     patch_diff=diff_text[:4000] if diff_text else None,
-                    deployed=deployed_flag,
+                    deployed=False,
                     created_at=now,
                 )
             )
@@ -647,8 +645,7 @@ async def run_ai_heal_cycle(
             lines.append(f"<b>Файл:</b> <code>{escape(target_path)}</code>")
         if status == "dispatched":
             lines.append(
-                "<b>Действие:</b> Патч прошёл белый список и AST-проверку; "
-                "отправлен в GitHub Actions на прогон pytest, авто-мерж и редеплой."
+                "<b>Действие:</b> Предложение отправлено в GitHub Actions на ручную проверку."
             )
         elif block_reason:
             lines.append(f"<b>Ограничение:</b> {escape(block_reason)}")

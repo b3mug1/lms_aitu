@@ -10,6 +10,8 @@ from aiogram.client.session.base import BaseSession
 from aiogram.enums import ParseMode
 from aiogram.methods import AnswerCallbackQuery, DeleteMessage, EditMessageText, SendMessage, TelegramMethod
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Update, User
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 
 from app.bot.handlers import MAIN_MENU, create_bot_router
 from app.bot.sender import TelegramNotifier
@@ -164,7 +166,9 @@ async def test_bot_commands_and_chat_authorization(
     notifier = TelegramNotifier(bot, sample_settings.telegram_chat_id)
     lms_stub = StaticLMS(snap)
     sync_service = SyncService(
-        sample_settings,
+        sample_settings.model_copy(
+            update={"moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode())}
+        ),
         lms_stub,
         db_session_factory,
         notifier,

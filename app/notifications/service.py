@@ -105,6 +105,8 @@ class SyncService:
 
     async def update_session_cookie(self, cookie_value: str) -> SyncReport:
         """Verify a MoodleSession cookie before persisting it for future runs."""
+        if self._settings.moodle_cookie_encryption_key is None:
+            return SyncReport(ok=False, error="Configure MOODLE_COOKIE_ENCRYPTION_KEY to save a session")
         cleaned = cookie_value.strip()
         if cleaned.startswith("MoodleSession="):
             cleaned = cleaned.split("=", 1)[1].strip()
@@ -380,7 +382,11 @@ class SyncService:
                 and raw_saved_cookie is not None
                 and not raw_saved_cookie.startswith("enc:")
             )
-            if current_cookie and (current_cookie != saved_cookie or needs_encryption_upgrade):
+            if (
+                current_cookie
+                and self._settings.moodle_cookie_encryption_key is not None
+                and (current_cookie != saved_cookie or needs_encryption_upgrade)
+            ):
                 stored_cookie = encode_owner_cookie(self._settings, current_cookie)
                 result = await session.execute(
                     update(SyncStateModel)

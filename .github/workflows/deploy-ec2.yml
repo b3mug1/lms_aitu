@@ -65,6 +65,13 @@ jobs:
             for service in moodle-bot moodle-device-api; do
               sudo install -D -m 0644 "$STAGE/service-logs.conf" "/etc/systemd/system/$service.service.d/50-service-logs.conf"
             done
+            if command -v docker >/dev/null &&
+               sudo docker inspect aitu-lockers-prod-caddy-1 >/dev/null 2>&1; then
+              proxy_ip=$(sudo docker inspect --format '{{range .NetworkSettings.Networks}}{{if eq .Gateway "172.19.0.1"}}{{.IPAddress}}{{end}}{{end}}' aitu-lockers-prod-caddy-1)
+              [[ "$proxy_ip" =~ ^172\.19\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
+              printf '[Service]\nEnvironment="FORWARDED_ALLOW_IPS=%s"\n' "$proxy_ip" > "$STAGE/trusted-proxy.conf"
+              sudo install -D -m 0644 "$STAGE/trusted-proxy.conf" /etc/systemd/system/moodle-device-api.service.d/55-trusted-proxy.conf
+            fi
             sudo systemctl daemon-reload
             touch "$STAGE/restart-marker"
             sudo systemctl restart moodle-device-api moodle-bot

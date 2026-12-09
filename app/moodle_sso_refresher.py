@@ -152,6 +152,10 @@ class MoodleSSORefresher:
 
     async def sync_cookie(self, new_cookie: str, fullname: str | None = None) -> list[str]:
         """Save the updated MoodleSession cookie into Neon/PostgreSQL and local databases."""
+        if self.settings.moodle_cookie_encryption_key is None:
+            logger.warning("Configure MOODLE_COOKIE_ENCRYPTION_KEY to save the owner session")
+            return []
+        stored_cookie = encode_owner_cookie(self.settings, new_cookie)
         updated_targets = []
         now = datetime.now(timezone.utc)
         env_cookie = (
@@ -177,7 +181,7 @@ class MoodleSSORefresher:
                 async with session_factory() as session:
                     repo = LMSRepository(session)
                     state = await repo.get_or_create_sync_state()
-                    state.session_cookie = encode_owner_cookie(self.settings, new_cookie)
+                    state.session_cookie = stored_cookie
                     state.env_cookie_hash = env_hash
                     if fullname:
                         state.user_fullname = fullname

@@ -157,7 +157,14 @@ python -m uvicorn app.moodle_device_api:create_app --factory --host 127.0.0.1 --
 
 Run the API as a separate service behind your existing HTTPS reverse proxy and restart the Telegram bot
 after setting the environment. Forward `POST /v1/pair`, `POST /v1/session`, and `/admin` to the API,
-stripping the public prefix if used. Configure a small request body limit and rate limiting at the proxy.
+stripping the public prefix if used. Redirect HTTP to HTTPS for the entire API hostname and return
+`Strict-Transport-Security: max-age=31536000` on HTTPS. Configure a small request body limit and rate
+limiting at the proxy. If the proxy connects from another address, explicitly set Uvicorn's
+`FORWARDED_ALLOW_IPS` to the proxy's actual source IP and restrict direct access to the API listener.
+Never use `*` for trusted proxies. Client IP limits use the address resolved by Uvicorn.
+
+Set `MOODLE_COOKIE_ENCRYPTION_KEY` before using `/setcookie` or saving a renewed owner session.
+With a key configured, a successful sync upgrades any previously stored plaintext owner cookie.
 
 ### Live activity dashboard
 
