@@ -331,6 +331,9 @@ async function authorizedFetch(url, candidateToken = token, options = {}) {
     throw new Error("Ключ не подошёл. Проверьте его и попробуйте снова.");
   }
   if (response.status === 404) {
+    if (url === "/admin/api/notify-expired") {
+      throw new Error("Отправка напоминаний недоступна: сервер не нашёл маршрут запроса.");
+    }
     throw new Error("Панель не настроена на сервере.");
   }
   if (!response.ok) {
