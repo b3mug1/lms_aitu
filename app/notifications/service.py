@@ -14,7 +14,7 @@ from app.core.config import Settings
 from app.core.user_sessions import UserSessionError, decode_owner_cookie, encode_owner_cookie
 from app.lms.base import GradeDTO, LMSClient, LMSError, LMSSnapshot
 from app.lms.client import AutoMoodleClient
-from app.notifications.attendance import diff_attendance, is_attendance_grade
+from app.notifications.attendance import diff_attendance, grade_percentage, is_attendance_grade
 from app.notifications.course_files import diff_course_files
 from app.notifications.formatter import (
     format_deadline_changed,
@@ -238,6 +238,14 @@ class SyncService:
             await repo.prune_unavailable_assignments(snapshot.unavailable_assignment_ids)
             existing_assignments = await repo.get_assignments_map()
             existing_grades = await repo.get_grades_map()
+            known_grade_percentages = {
+                grade_id: grade_percentage(model)
+                for grade_id, model in existing_grades.items()
+            }
+            known_grade_values = {
+                grade_id: model.grade_formatted
+                for grade_id, model in existing_grades.items()
+            }
 
             # 1. Diff assignments & deadline changes
             for dto in snapshot.assignments:
@@ -265,7 +273,8 @@ class SyncService:
             for dto in snapshot.grades:
                 existing = existing_grades.get(dto.id)
                 if is_attendance_grade(dto):
-                    await repo.save_grade(dto, existing, now)
+                    if dto.grade_formatted.strip() or dto.grade_raw is not None:
+                        await repo.save_grade(dto, existing, now)
                     continue
                 if existing is None:
                     await repo.save_grade(dto, None, now)
@@ -332,8 +341,12 @@ class SyncService:
             state.course_files_json, file_messages = diff_course_files(snapshot, state.course_files_json)
             outbound_messages.extend(file_messages)
             state.attendance_json, attendance_messages = diff_attendance(
-                snapshot.grades, state.attendance_json,
-                known_grade_ids=set(existing_grades), notify=should_notify_changes,
+                snapshot.grades,
+                state.attendance_json,
+                known_grade_ids=set(existing_grades),
+                notify=should_notify_changes,
+                known_grade_percentages=known_grade_percentages,
+                known_grade_values=known_grade_values,
             )
             outbound_messages.extend(attendance_messages)
 

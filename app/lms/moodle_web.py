@@ -522,44 +522,107 @@ def parse_gradebook_html(
     return grades
 
 
+def parse_course_attendance_links_html(
+    html: str,
+    base_url: str,
+) -> list[tuple[str, str, str]]:
+    """Extract visible Attendance activity (cmid, title, url) tuples from course HTML."""
+    soup = BeautifulSoup(html, "html.parser")
+    found: dict[str, tuple[str, str, str]] = {}
+    for container in soup.select("li.activity, [data-activityname]"):
+        classes = set(container.get("class") or [])
+        if classes & {"dimmed", "dimmed_text", "stealth"}:
+            continue
+        availability = container.select_one(
+            ".activity-availability.availabilityinfo, [data-region='availabilityinfo']"
+        )
+        if availability is not None:
+            availability_text = clean_html_text(str(availability), max_length=500).casefold()
+            lock_icon = availability.select_one(".fa-lock, .icon-lock") is not None
+            if lock_icon or "not available" in availability_text or "недоступ" in availability_text:
+                continue
+        link = container.select_one("a[href]")
+        if link is None:
+            continue
+        full_url = urljoin(base_url + "/", str(link["href"]))
+        mod_type, cmid = extract_mod_and_cmid(full_url)
+        if mod_type != "attendance" or not cmid or not cmid.isascii() or not cmid.isdecimal():
+            continue
+        title_node = link.select_one(".instancename, .activityname") or link
+        title_soup = BeautifulSoup(str(title_node), "html.parser")
+        for hidden in title_soup.select(".accesshide, .visually-hidden, .sr-only"):
+            hidden.decompose()
+        title = clean_html_text(str(title_soup), max_length=200) or "Attendance"
+        found.setdefault(cmid, (cmid, title, f"{base_url}/mod/attendance/view.php?id={cmid}"))
+
+    if not found:
+        for link in soup.find_all("a", href=True):
+            if link.find_parent(class_=["dimmed", "dimmed_text", "stealth"]):
+                continue
+            full_url = urljoin(base_url + "/", str(link["href"]))
+            mod_type, cmid = extract_mod_and_cmid(full_url)
+            if mod_type != "attendance" or not cmid or not cmid.isascii() or not cmid.isdecimal():
+                continue
+            title_soup = BeautifulSoup(str(link), "html.parser")
+            for hidden in title_soup.select(".accesshide, .visually-hidden, .sr-only"):
+                hidden.decompose()
+            title = clean_html_text(str(title_soup), max_length=200) or "Attendance"
+            found.setdefault(cmid, (cmid, title, f"{base_url}/mod/attendance/view.php?id={cmid}"))
+
+    return list(found.values())
+
+
 def parse_attendance_report_html(
     html: str,
 ) -> tuple[float | None, dict[str, str], dict[str, str]] | None:
     """Read the student's marked sessions and current percentage from Attendance."""
     soup = BeautifulSoup(html, "html.parser")
-    table = soup.select_one("table.attwidth:has(th.statuscol)")
+    table = soup.select_one(
+        "table.attwidth:has(th.statuscol), "
+        "table.attwidth:has(td.statuscol), "
+        "table.generaltable:has(td.statuscol)"
+    )
     if table is None:
         return None
 
     marks: dict[str, str] = {}
     sessions: dict[str, str] = {}
-    for row in table.select("tbody tr"):
+    seen_sessions: dict[str, int] = {}
+    for row in table.select("tr"):
         date = row.select_one("td.datecol")
         status = row.select_one("td.statuscol")
+        if date is None or status is None:
+            continue
         points = row.select_one("td.pointscol")
-        if date is None or status is None or points is None:
-            continue
-        if not re.fullmatch(r"\d+(?:[.,]\d+)?\s*/\s*\d+(?:[.,]\d+)?", points.get_text(strip=True)):
-            continue
+        if points is not None:
+            points_text = points.get_text(" ", strip=True)
+            if "?" in points_text:
+                continue
         for link in status.select("a"):
             link.decompose()
         label = status.get_text(" ", strip=True)[:80]
-        if not label or label == "?":
+        if not label or label in {"?", "-", "–", "—"}:
             continue
         description = row.select_one("td.desccol")
         description_text = clean_html_text(str(description), max_length=240) if description else ""
         session = date.get_text(" ", strip=True)
         if description_text:
             session += "|" + description_text
-        session_id = stable_short_hash(session)
+        occurrence = seen_sessions.get(session, 0) + 1
+        seen_sessions[session] = occurrence
+        session_key = session if occurrence == 1 else f"{session}#{occurrence}"
+        session_id = stable_short_hash(session_key)
         marks[session_id] = label
         if description_text:
             sessions[session_id] = description_text
 
     # The first percentage in the summary describes completed sessions.
     percentage = None
-    for cell in soup.select("table.attlist tr td:nth-of-type(2)"):
-        value = cell.get_text(" ", strip=True)
+    for row in soup.select("table.attlist tr"):
+        cells = row.select("th, td")
+        if len(cells) < 2:
+            continue
+        value = cells[-1].get_text(" ", strip=True)
         if "%" in value:
             percentage = parse_first_float(value)
             break
@@ -590,10 +653,12 @@ async def renew_moodle_session(settings: Settings) -> str:
         )
         try:
             page = context.pages[0] if context.pages else await context.new_page()
-            try:
-                await page.goto(dashboard_url, wait_until="domcontentloaded", timeout=timeout)
-            except PlaywrightTimeoutError:
-                pass
+            for initial_url in (dashboard_url, f"{base_url}/auth/oidc/?source=loginpage"):
+                try:
+                    await page.goto(initial_url, wait_until="domcontentloaded", timeout=timeout)
+                    break
+                except (PlaywrightTimeoutError, PlaywrightError):
+                    await asyncio.sleep(0.5)
 
             oidc_started = False
             deadline = asyncio.get_running_loop().time() + 45
@@ -672,13 +737,23 @@ class MoodleWebClient:
             await self._client.aclose()
 
     async def _get(self, path: str) -> httpx.Response:
-        try:
-            response = await self._client.get(path)
-        except httpx.HTTPError as exc:
-            raise LMSConnectionError(f"Moodle web GET {path} failed: {exc}") from exc
-        if response.status_code >= 500:
-            raise LMSConnectionError(f"Moodle returned HTTP {response.status_code} on {path}")
-        return response
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                response = await self._client.get(path)
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (attempt + 1))
+                    continue
+                raise LMSConnectionError(f"Moodle web GET {path} failed: {exc}") from exc
+            if response.status_code >= 500:
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (attempt + 1))
+                    continue
+                raise LMSConnectionError(f"Moodle returned HTTP {response.status_code} on {path}")
+            return response
+        raise LMSConnectionError(f"Moodle web GET {path} failed: {last_exc}")
 
     async def _login_via_form(self) -> None:
         if not (self._settings.moodle_username and self._settings.moodle_password):
@@ -968,6 +1043,7 @@ class MoodleWebClient:
         semaphore = asyncio.Semaphore(8)
         all_grades: list[GradeDTO] = []
         detail_candidates: list[AssignmentDTO] = []
+        course_attendance_links: dict[int, list[tuple[str, str, str]]] = {}
         upcoming_cutoff = now + timedelta(days=self._settings.lookahead_days)
 
         async def _scrape_course(course: CourseDTO) -> list[GradeDTO]:
@@ -979,6 +1055,9 @@ class MoodleWebClient:
                     files = await self._scrape_course_files(course, course_resp)
                     if files is not None:
                         course_files[course.id] = files
+                    att_links = parse_course_attendance_links_html(course_resp.text, self._base_url)
+                    if att_links:
+                        course_attendance_links[course.id] = att_links
                     activities = parse_course_activities_html(
                         course_resp.text,
                         course,
@@ -1019,6 +1098,47 @@ class MoodleWebClient:
         per_course = await asyncio.gather(*(_scrape_course(c) for c in courses))
         for items in per_course:
             all_grades.extend(items)
+
+        courses_by_id = {c.id: c for c in courses}
+        known_att_cmids: set[tuple[int, str]] = set()
+        enrich_targets: list[GradeDTO] = []
+        for grade in all_grades:
+            mod_type, cmid = extract_mod_and_cmid(grade.url)
+            if mod_type == "attendance" and cmid:
+                known_att_cmids.add((grade.course_id, cmid))
+                enrich_targets.append(grade)
+            elif (
+                not grade.url
+                and grade.module_type in {"mod", "manual"}
+                and grade.item_name.strip().casefold() in {"attendance", "посещаемость"}
+            ):
+                links = course_attendance_links.get(grade.course_id, [])
+                if len(links) == 1:
+                    cmid, _, att_url = links[0]
+                    grade.url = att_url
+                    known_att_cmids.add((grade.course_id, cmid))
+                    enrich_targets.append(grade)
+
+        synthetic_attendance: list[GradeDTO] = []
+        for cid, links in course_attendance_links.items():
+            course_obj = courses_by_id.get(cid)
+            cname = course_obj.name if course_obj else ""
+            for cmid, title, att_url in links:
+                if (cid, cmid) in known_att_cmids:
+                    continue
+                known_att_cmids.add((cid, cmid))
+                synthetic = GradeDTO(
+                    id=f"{cid}:attendance:{cmid}",
+                    course_id=cid,
+                    course_name=cname,
+                    assignment_id=f"attendance:{cmid}",
+                    item_name=title,
+                    module_type="attendance",
+                    grade_formatted="",
+                    url=att_url,
+                )
+                synthetic_attendance.append(synthetic)
+                enrich_targets.append(synthetic)
 
         for assignment_id in unavailable_assignment_ids:
             assignments_by_id.pop(assignment_id, None)
@@ -1073,8 +1193,19 @@ class MoodleWebClient:
 
         await asyncio.gather(
             *(_enrich_activity(item) for item in unique_candidates),
-            *(_enrich_attendance(grade) for grade in all_grades if grade.module_type == "attendance"),
+            *(_enrich_attendance(grade) for grade in enrich_targets),
         )
+        for synthetic in synthetic_attendance:
+            if synthetic.attendance_marks or (
+                synthetic.attendance_percentage is not None and synthetic.attendance_percentage > 0
+            ):
+                if synthetic.attendance_percentage is not None:
+                    pct = synthetic.attendance_percentage
+                    synthetic.grade_raw = pct
+                    synthetic.grade_max = 100.0
+                    synthetic.grade_formatted = f"{pct:.2f}"
+                    synthetic.percentage = f"{pct:.2f} %"
+                all_grades.append(synthetic)
         return all_grades
 
     async def _scrape_course_files(

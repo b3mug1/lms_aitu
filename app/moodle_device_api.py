@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -24,7 +25,7 @@ from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
 from app.core.moodle_devices import device_digest
 from app.core.user_sessions import encrypt_cookie, is_valid_cookie_format
-from app.lms.moodle_web import extract_sesskey, is_login_page
+from app.lms.moodle_web import extract_sesskey, get_moodle_session_cookie, is_login_page
 from app.storage.models import (
     MoodleDeviceModel,
     MoodleUserAccountModel,
@@ -40,6 +41,12 @@ _RATE_LIMIT_MAX_REQUESTS = 30
 _RATE_LIMIT_MAX_TOKEN_REQUESTS = 12
 _ACTIVITY_WINDOW = timedelta(minutes=5)
 _DASHBOARD_ASSETS = Path(__file__).parent / "web"
+_VERIFY_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+logger = logging.getLogger(__name__)
 
 
 class _SlidingWindowLimiter:
@@ -72,24 +79,57 @@ async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, s
     base = httpx.URL(settings.moodle_base_url)
     cookies = httpx.Cookies()
     cookies.set("MoodleSession", cookie, domain=base.host, path="/")
-    try:
-        async with httpx.AsyncClient(
-            cookies=cookies, verify=settings.ssl_verify, timeout=settings.request_timeout_seconds
-        ) as client:
-            response = await client.get(f"{settings.moodle_base_url}/my/")
+    attempt_timeout = min(float(settings.request_timeout_seconds), 8.0)
+    response: httpx.Response | None = None
+    active = cookie
+    last_exc: httpx.RequestError | None = None
+    async with httpx.AsyncClient(
+        cookies=cookies,
+        verify=settings.ssl_verify,
+        timeout=attempt_timeout,
+        follow_redirects=True,
+        headers={
+            "User-Agent": _VERIFY_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+    ) as client:
+        for attempt in range(2):
+            try:
+                response = await client.get(f"{settings.moodle_base_url}/my/")
+            except httpx.RequestError as exc:
+                last_exc = exc
+                logger.warning(
+                    "Moodle verify request failed (attempt %d/2): %s",
+                    attempt + 1,
+                    type(exc).__name__,
+                )
+                if attempt == 0:
+                    await asyncio.sleep(0.3)
+                    continue
+                raise HTTPException(503, "Moodle temporarily unavailable") from None
             if len(response.content) > _MAX_MOODLE_HTML_BYTES:
                 raise HTTPException(502, "Unexpected Moodle response")
+            if response.status_code >= 500:
+                logger.warning(
+                    "Moodle verify returned HTTP %d (attempt %d/2)",
+                    response.status_code,
+                    attempt + 1,
+                )
+                if attempt == 0:
+                    await asyncio.sleep(0.3)
+                    continue
+                raise HTTPException(503, "Moodle temporarily unavailable")
             active = next(
                 (
                     item.value for item in response.cookies.jar
                     if item.name == "MoodleSession" and item.path == "/"
                     and item.value and not item.is_expired()
                 ),
-                cookie,
-            )
-    except httpx.RequestError:
-        raise HTTPException(503, "Moodle temporarily unavailable") from None
-    if response.status_code >= 500:
+                None,
+            ) or get_moodle_session_cookie(client.cookies, settings.moodle_base_url) or cookie
+            break
+    if response is None:
+        logger.warning("Moodle verify failed without response: %s", type(last_exc).__name__ if last_exc else "unknown")
         raise HTTPException(503, "Moodle temporarily unavailable")
     html = response.text
     if (

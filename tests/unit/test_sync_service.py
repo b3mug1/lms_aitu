@@ -200,6 +200,80 @@ async def test_attendance_notifies_when_a_mark_is_posted_at_the_same_percentage(
 
 
 @pytest.mark.asyncio
+async def test_attendance_notifies_when_grade_existed_before_attendance_json_and_when_report_unavailable(
+    sample_settings, db_session_factory, fixed_now,
+):
+    from app.storage.models import GradeModel, SyncStateModel
+
+    async with db_session_factory() as session:
+        session.add(SyncStateModel(id=1, initialized=True, attendance_json="{}"))
+        session.add(
+            GradeModel(
+                id="5:attendance:71",
+                course_id=5,
+                course_name="Software Architecture",
+                item_name="Attendance",
+                module_type="attendance",
+                grade_raw=89.29,
+                grade_formatted="89.29",
+                grade_max=100.0,
+                percentage="89.29 %",
+            )
+        )
+        await session.commit()
+
+    updated = GradeDTO(
+        id="5:attendance:71",
+        course_id=5,
+        course_name="Software Architecture",
+        item_name="Attendance",
+        module_type="attendance",
+        grade_formatted="92.86",
+        grade_raw=92.86,
+        grade_max=100.0,
+        percentage="92.86 %",
+        attendance_percentage=92.86,
+        attendance_marks={"1": "Present", "2": "Present"},
+    )
+    unavailable_drop = updated.model_copy(
+        update={
+            "grade_formatted": "85.00",
+            "grade_raw": 85.0,
+            "percentage": "85.00 %",
+            "attendance_percentage": None,
+            "attendance_marks": None,
+        }
+    )
+    empty_marks_drop = updated.model_copy(
+        update={
+            "grade_formatted": "80.00",
+            "grade_raw": 80.0,
+            "percentage": "80.00 %",
+            "attendance_percentage": None,
+            "attendance_marks": {},
+        }
+    )
+    snapshots = [
+        LMSSnapshot(fetched_at=fixed_now, mode="web", grades=[item])
+        for item in (updated, unavailable_drop, empty_marks_drop)
+    ]
+    sender = RecordingSender()
+    service = SyncService(sample_settings, FakeLMSClient(snapshots), db_session_factory, sender)
+
+    rep1 = await service.sync_once()
+    assert rep1.notifications_sent == 1
+    assert "89.29% → 92.86%" in sender.messages[-1]
+
+    rep2 = await service.sync_once()
+    assert rep2.notifications_sent == 1
+    assert "92.86% → 85%" in sender.messages[-1]
+
+    rep3 = await service.sync_once()
+    assert rep3.notifications_sent == 1
+    assert "85% → 80%" in sender.messages[-1]
+
+
+@pytest.mark.asyncio
 async def test_bootstrap_silent_baseline_then_new_grade_and_assignment(
     sample_settings: Settings,
     db_session_factory,

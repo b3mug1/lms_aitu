@@ -60,6 +60,24 @@ async def test_verification_uses_dashboard_account_and_accepts_rotated_cookie(sa
 
 
 @pytest.mark.asyncio
+async def test_verification_retries_transient_moodle_disconnect(sample_settings, monkeypatch):
+    attempts = 0
+
+    def moodle(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response", request=request)
+        return httpx.Response(200, text='<script>M.cfg = {"userId":42,"sesskey":"live"};</script>')
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr("app.moodle_device_api.httpx.AsyncClient",
+                        lambda **kwargs: original(transport=httpx.MockTransport(moodle), **kwargs))
+    assert await device_api.verify_moodle_session(sample_settings, "initial") == (42, "initial")
+    assert attempts == 2
+
+
+@pytest.mark.asyncio
 async def test_device_api_enforces_body_limit_security_headers_and_rate_limit(tmp_path, sample_settings, monkeypatch):
     settings = sample_settings.model_copy(update={
         "database_url": f"sqlite+aiosqlite:///{(tmp_path / 'sec.db').as_posix()}",

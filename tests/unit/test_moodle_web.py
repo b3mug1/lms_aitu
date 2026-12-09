@@ -493,3 +493,111 @@ async def test_moodle_web_scrapes_student_profile_via_user_view() -> None:
     assert snapshot.user_fullname == "Bekzat Murat"
     assert snapshot.user_group == "SE-2401"
     assert snapshot.user_barcode == "241234"
+
+
+def test_parse_attendance_report_without_points_and_with_th_summary() -> None:
+    from app.lms.moodle_web import parse_attendance_report_html
+
+    html = """
+    <table class="generaltable attwidth">
+      <thead><tr><th class="datecol">Date</th><th class="statuscol">Status</th></tr></thead>
+      <tbody>
+        <tr><td class="datecol">Wed 9 Dec</td><td class="desccol">Lecture</td><td class="statuscol">Present</td></tr>
+        <tr><td class="datecol">Wed 9 Dec</td><td class="desccol">Lecture</td><td class="statuscol">Absent</td></tr>
+        <tr><td class="datecol">Wed 16 Dec</td><td class="desccol">Practice</td><td class="statuscol"><a href="/submit">Submit</a>?</td></tr>
+      </tbody>
+    </table>
+    <table class="attlist">
+      <tr><th>Percentage over taken sessions</th><td>50,0%</td></tr>
+    </table>
+    """
+    parsed = parse_attendance_report_html(html)
+    assert parsed is not None
+    percentage, marks, sessions = parsed
+    assert percentage == 50.0
+    assert list(marks.values()) == ["Present", "Absent"]
+    assert len(marks) == 2
+    assert set(sessions.values()) == {"Lecture"}
+
+
+@pytest.mark.asyncio
+async def test_moodle_web_discovers_ungraded_attendance_from_course_page() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/my/":
+            return httpx.Response(
+                200,
+                text='<script>M.cfg = {"sesskey":"s1","userId":10};</script>'
+                '<a href="/course/view.php?id=5">Algorithms</a>',
+            )
+        if path == "/lib/ajax/service.php":
+            return httpx.Response(200, json=[{"error": True}])
+        if path == "/user/view.php":
+            return httpx.Response(200, text="")
+        if path == "/course/view.php":
+            return httpx.Response(
+                200,
+                text="""
+                <div class="course-content">
+                  <ul>
+                    <li class="activity modtype_attendance">
+                      <a href="/mod/attendance/view.php?id=888"><span class="instancename">Attendance</span></a>
+                    </li>
+                  </ul>
+                </div>
+                """,
+            )
+        if path == "/grade/report/user/index.php":
+            return httpx.Response(
+                200,
+                text="""
+                <table class="user-grade">
+                  <tbody>
+                    <tr>
+                      <th class="column-itemname"><a href="/mod/attendance/view.php?id=888">Attendance</a></th>
+                      <td class="column-grade">-</td>
+                    </tr>
+                  </tbody>
+                </table>
+                """,
+            )
+        if path == "/mod/attendance/view.php":
+            assert request.url.params["id"] == "888"
+            assert request.url.params["view"] == "5"
+            return httpx.Response(
+                200,
+                text="""
+                <table class="generaltable attwidth">
+                  <thead><tr><th class="statuscol">Status</th></tr></thead>
+                  <tbody>
+                    <tr><td class="datecol">Wed 9 Dec</td><td class="statuscol">Present</td><td class="pointscol">2 / 2</td></tr>
+                  </tbody>
+                </table>
+                <table class="attlist"><tr><td>Percentage</td><td>100%</td></tr></table>
+                """,
+            )
+        return httpx.Response(404)
+
+    settings = Settings(
+        _env_file=None,
+        telegram_bot_token="123:ABC",
+        telegram_chat_id=1,
+        moodle_base_url="https://lms.example.edu",
+        moodle_auth_mode="cookie",
+        moodle_session_cookie="sess1",
+    )
+    async_client = httpx.AsyncClient(
+        base_url="https://lms.example.edu",
+        transport=httpx.MockTransport(handler),
+    )
+    client = MoodleWebClient(settings, http_client=async_client)
+    try:
+        snapshot = await client.fetch_snapshot()
+    finally:
+        await async_client.aclose()
+
+    assert len(snapshot.grades) == 1
+    att = snapshot.grades[0]
+    assert att.module_type == "attendance"
+    assert att.attendance_percentage == 100.0
+    assert list((att.attendance_marks or {}).values()) == ["Present"]

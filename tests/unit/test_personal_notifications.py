@@ -116,3 +116,49 @@ async def test_items_returning_after_incomplete_snapshot_are_not_announced_again
 
     assert bot.send_message.call_count == 3
     assert "Оценка обновлена" in bot.send_message.call_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_personal_attendance_notifies_when_attendance_json_was_missing(
+    sample_settings, db_session_factory
+):
+    import json
+
+    settings = sample_settings.model_copy(
+        update={"moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    await save_user_cookie(settings, db_session_factory, 101, "cookie_a")
+    async with db_session_factory() as session:
+        session.add(
+            PersonalSyncStateModel(
+                telegram_user_id=101,
+                grades_json=json.dumps({"1:attendance": ["100.00", ""]}),
+                assignments_json="{}",
+                attendance_json="{}",
+            )
+        )
+        await session.commit()
+
+    snap = LMSSnapshot(
+        fetched_at=datetime.now(timezone.utc),
+        mode="cookie",
+        courses=[CourseDTO(id=1, name="Course 1")],
+        grades=[
+            GradeDTO(
+                id="1:attendance",
+                course_id=1,
+                course_name="Course 1",
+                item_name="Attendance",
+                module_type="attendance",
+                grade_raw=90.0,
+                grade_max=100.0,
+                grade_formatted="90.00",
+                percentage="90.00 %",
+            )
+        ],
+    )
+    bot = AsyncMock()
+    with patch("app.lms.client.AutoMoodleClient.fetch_snapshot", return_value=snap):
+        stats = await sync_personal_accounts(settings, db_session_factory, bot)
+    assert stats["sent"] == 1
+    assert "100% → 90%" in bot.send_message.call_args.kwargs["text"]

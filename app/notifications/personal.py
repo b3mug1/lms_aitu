@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.core.user_sessions import UserSessionError, decrypt_cookie, encrypt_cookie
 from app.lms.base import LMSError
 from app.lms.client import AutoMoodleClient
+from app.lms.utils import parse_first_float
 from app.notifications.attendance import diff_attendance, is_attendance_grade
 from app.notifications.course_files import diff_course_files
 from app.notifications.formatter import (
@@ -178,9 +179,33 @@ async def sync_personal_accounts(
 
                 state.course_files_json, file_messages = diff_course_files(snapshot, state.course_files_json)
                 messages.extend(file_messages)
+                grades_by_id = {grade.id: grade for grade in snapshot.grades}
                 state.attendance_json, attendance_messages = diff_attendance(
-                    snapshot.grades, state.attendance_json,
-                    known_grade_ids=set(previous_grades), notify=True,
+                    snapshot.grades,
+                    state.attendance_json,
+                    known_grade_ids=set(previous_grades),
+                    notify=True,
+                    known_grade_percentages={
+                        grade_id: (
+                            parse_first_float(vals[0])
+                            if isinstance(vals, list)
+                            and vals
+                            and (
+                                "%" in vals[0]
+                                or (
+                                    grade_id in grades_by_id
+                                    and grades_by_id[grade_id].grade_max == 100
+                                )
+                            )
+                            else None
+                        )
+                        for grade_id, vals in previous_grades.items()
+                    },
+                    known_grade_values={
+                        grade_id: vals[0]
+                        for grade_id, vals in previous_grades.items()
+                        if isinstance(vals, list) and vals
+                    },
                 )
                 messages.extend(attendance_messages)
                 pending = [chunk for message in messages for chunk in split_telegram_message(message)]

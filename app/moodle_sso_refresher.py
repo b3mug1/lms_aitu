@@ -76,7 +76,7 @@ def _format_asyncpg_url(raw_url: str) -> str:
     query = dict(u.query)
     query.pop("channel_binding", None)
     query.pop("sslmode", None)
-    query["ssl"] = "verify-full"
+    query["ssl"] = "require"
     return u.set(query=query).render_as_string(hide_password=False)
 
 
