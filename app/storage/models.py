@@ -158,6 +158,15 @@ class TelegramUserActivityModel(Base):
     )
 
 
+class TelegramActivityEventModel(Base):
+    """Anonymous event timestamp used for aggregate dashboard activity charts."""
+
+    __tablename__ = "telegram_activity_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+
+
 class MoodleDeviceModel(Base):
     __tablename__ = "moodle_devices"
 

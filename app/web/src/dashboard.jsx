@@ -1,0 +1,149 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+
+const TOKEN_KEY = "moodle-dashboard-token";
+const POLL_MS = 10000;
+const fmtTime = (value) => value ? new Date(value).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "—";
+const fmtDate = (value) => value ? new Date(value).toLocaleString("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
+
+async function api(path, token, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
+  if (response.status === 401) throw new Error("Ключ доступа не подошёл");
+  if (!response.ok) throw new Error(`Сервер ответил HTTP ${response.status}`);
+  return response.json();
+}
+
+function Donut({ title, value, total, color, detail }) {
+  const percent = total ? Math.round(value * 100 / total) : 0;
+  return <article className="donut-card">
+    <div className="donut" style={{ "--progress": `${percent}%`, "--accent": color }}>
+      <div><strong>{value}</strong><span>{percent}%</span></div>
+    </div>
+    <div><h3>{title}</h3><p>{detail}</p></div>
+  </article>;
+}
+
+function ActivityChart({ buckets = [] }) {
+  const max = Math.max(1, ...buckets.map((item) => item.interactions));
+  const points = buckets.map((item, index) => {
+    const x = buckets.length < 2 ? 0 : index * 600 / (buckets.length - 1);
+    return `${x},${100 - (item.interactions / max) * 86}`;
+  }).join(" ");
+  const total = buckets.reduce((sum, item) => sum + item.interactions, 0);
+  const peak = buckets.reduce((best, item) => item.interactions > best.interactions ? item : best, { interactions: 0 });
+  return <article className="panel chart-panel">
+    <div className="section-heading"><div><span className="eyebrow">АКТИВНОСТЬ · 7 ДНЕЙ</span><h2>Ритм бота</h2></div><span className="chart-total">{total}<small> событий</small></span></div>
+    {total ? <svg className="activity-chart" viewBox="0 0 600 110" preserveAspectRatio="none" role="img" aria-label="Активность по часам">
+      {[25, 50, 75].map((y) => <line key={y} x1="0" y1={y} x2="600" y2={y} className="chart-grid" />)}
+      <polyline points={points} className="chart-line" />
+    </svg> : <div className="chart-empty">История активности начнёт накапливаться после обновления.</div>}
+    <div className="chart-foot"><span>За неделю</span><span>Пик: {peak.interactions ? fmtDate(peak.hour) : "—"}</span></div>
+  </article>;
+}
+
+function Login({ onLogin }) {
+  const [key, setKey] = useState("");
+  const [error, setError] = useState("");
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    try { await onLogin(key); } catch (err) { setError(err.message || "Не удалось войти"); }
+  }
+  return <main className="login-wrap"><div className="brand-mark">M</div><span className="eyebrow">MOODLE NOTIFIER / ADMIN</span><h1>Панель управления</h1><p>Состояние бота, активность и подключения Moodle.</p>
+    <form onSubmit={submit}><label htmlFor="admin-key">Ключ доступа</label><input id="admin-key" type="password" autoComplete="current-password" value={key} onChange={(event) => setKey(event.target.value)} required /><button className="button button-primary">Открыть панель</button>{error && <div className="error">{error}</div>}</form>
+  </main>;
+}
+
+function Dashboard() {
+  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) || "");
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [filter, setFilter] = useState("");
+  const [service, setService] = useState("all");
+  const [level, setLevel] = useState("ALL");
+  const [feedback, setFeedback] = useState("");
+
+  const load = useCallback(async (key = token) => {
+    const params = new URLSearchParams({ service, level, limit: "150" });
+    const [metrics, logs, users, activity] = await Promise.all([
+      api("/admin/api/metrics", key),
+      api(`/admin/api/logs?${params}`, key),
+      api("/admin/api/users", key),
+      api("/admin/api/activity?hours=168", key),
+    ]);
+    setData({ metrics, logs, users, activity });
+    setError("");
+  }, [token, service, level]);
+
+  useEffect(() => {
+    if (!token) return undefined;
+    load().catch((err) => { setError(err.message); if (err.message.includes("не подошёл")) signOut(); });
+    const timer = window.setInterval(() => load().catch((err) => setError(err.message)), POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [token, load]);
+
+  function signOut() {
+    sessionStorage.removeItem(TOKEN_KEY);
+    setToken("");
+    setData(null);
+  }
+  async function signIn(key) {
+    await load(key);
+    sessionStorage.setItem(TOKEN_KEY, key);
+    setToken(key);
+  }
+  async function remind(userId = null) {
+    setFeedback("Отправка напоминания…");
+    try {
+      const result = await api("/admin/api/notify-expired", token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(userId === null ? {} : { telegram_user_id: userId }),
+      });
+      setFeedback(`Отправлено ${result.sent} из ${result.targeted}`);
+    } catch (err) { setFeedback(err.message); }
+  }
+  const users = data?.users.users || [];
+  const shownUsers = users.filter((user) => `${user.fullname || ""} ${user.group || ""} ${user.telegram_user_id}`.toLowerCase().includes(filter.toLowerCase()));
+  const expired = users.filter((user) => user.session_expired).length;
+  const withDevice = users.filter((user) => user.has_device).length;
+  const active = data?.metrics.active_users || 0;
+  const logs = data?.logs.entries || [];
+
+  if (!token) return <Login onLogin={signIn} />;
+  if (!data) return <main className="loading"><span className="pulse" />Подключаюсь к сервисам…{error && <p className="error">{error}</p>}</main>;
+
+  return <main className="app-shell">
+    <header className="topbar"><a className="brand" href="/admin"><span className="brand-mark">M</span><span>MOODLE <b>/ CONTROL</b></span></a>
+      <div className="top-actions"><span className="live-state"><i /> LIVE · 10 СЕК</span><button className="button button-quiet" onClick={() => load().catch((err) => setError(err.message))}>Обновить</button><button className="button button-quiet" onClick={signOut}>Выйти</button></div>
+    </header>
+    <section className="hero"><div><span className="eyebrow">ПАНЕЛЬ АДМИНИСТРАТОРА</span><h1>Состояние системы<span>.</span></h1><p>Подключения студентов, активность и журнал сервисов.</p></div><div className="hero-clock"><span>ПОСЛЕДНЕЕ ОБНОВЛЕНИЕ</span><strong>{fmtTime(data.metrics.updated_at)}</strong></div></section>
+    <section className="metric-grid">
+      <article className="metric-card"><span>АКТИВНЫЕ · 5 МИН</span><strong>{active}</strong><i className="metric-line cyan" /></article>
+      <article className="metric-card"><span>АККАУНТЫ MOODLE</span><strong>{users.length}</strong><small>{expired} сессий истекло</small></article>
+      <article className="metric-card"><span>СИНХРОНИЗАЦИЯ</span><strong className={data.logs.sync.consecutive_errors ? "text-red" : "text-green"}>{data.logs.sync.consecutive_errors ? "СБОЙ" : "ШТАТНО"}</strong><small>{data.logs.sync.active_mode || "режим не задан"}</small></article>
+      <article className="metric-card"><span>ПОСЛЕДНИЙ УСПЕХ</span><strong className="metric-time">{fmtTime(data.logs.sync.last_success_at)}</strong><small>опрос Moodle</small></article>
+    </section>
+    <section className="overview-grid">
+      <article className="panel distribution"><div className="section-heading"><div><span className="eyebrow">ПОДКЛЮЧЕНИЯ</span><h2>Состав аудитории</h2></div></div>
+        <Donut title="Устройства" value={withDevice} total={users.length} color="#a5ff5c" detail={`${users.length - withDevice} подключены вручную`} />
+        <Donut title="Сессии" value={users.length - expired} total={users.length} color="#7a8cff" detail={`${expired} требуют внимания`} />
+      </article>
+      <ActivityChart buckets={data.activity.buckets} />
+    </section>
+    <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">АККАУНТЫ · {users.length}</span><h2>Студенты</h2></div><div className="user-actions"><input className="search" placeholder="Поиск по имени, группе, Telegram ID" value={filter} onChange={(event) => setFilter(event.target.value)} />{expired > 0 && <button className="button button-primary" onClick={() => remind()}>Напомнить всем · {expired}</button>}</div></div>
+      {feedback && <div className="feedback">{feedback}</div>}
+      <div className="table-wrap"><table><thead><tr><th>СТУДЕНТ</th><th>TELEGRAM</th><th>MOODLE</th><th>УСТРОЙСТВО</th><th>СЕССИЯ</th><th>АКТИВНОСТЬ</th><th /></tr></thead><tbody>{shownUsers.map((user) => <tr key={user.telegram_user_id}><td><strong>{user.fullname || "Студент"}</strong><small>{user.group || "Группа не указана"}</small></td><td className="mono">{user.telegram_user_id}</td><td className="mono">{user.moodle_user_id || "—"}</td><td><span className={`tag ${user.has_device ? "tag-green" : ""}`}>{user.has_device ? "РАСШИРЕНИЕ" : "РУЧНОЕ"}</span></td><td><span className={`tag ${user.session_expired ? "tag-red" : "tag-green"}`}>{user.session_expired ? "ИСТЕКЛА" : "АКТИВНА"}</span></td><td>{fmtDate(user.last_activity_at)}</td><td>{user.session_expired && <button className="button button-quiet" onClick={() => remind(user.telegram_user_id)}>Напомнить</button>}</td></tr>)}</tbody></table>{shownUsers.length === 0 && <div className="empty">Подключённых аккаунтов пока нет.</div>}</div>
+    </section>
+    <section className="panel logs-panel"><div className="section-heading"><div><span className="eyebrow">ПОСЛЕДНИЕ СОБЫТИЯ</span><h2>Журнал сервисов</h2></div><div className="log-filters"><select value={service} onChange={(event) => setService(event.target.value)}><option value="all">Все сервисы</option><option value="bot">Бот</option><option value="device-api">Device API</option></select><select value={level} onChange={(event) => setLevel(event.target.value)}><option value="ALL">Все уровни</option><option value="WARNING">Предупреждения</option><option value="ERROR">Ошибки</option></select></div></div>
+      <div className="logs">{logs.filter((entry) => !filter || entry.message.toLowerCase().includes(filter.toLowerCase())).map((entry, index) => <div className="log-row" key={index}><time>{fmtTime(entry.timestamp)}</time><span className={`level level-${entry.level.toLowerCase()}`}>{entry.level}</span><span className="log-service">{entry.service}</span><span className="log-message">{entry.message}</span></div>)}</div>
+    </section>
+    <footer>MOODLE NOTIFIER <span>Данные панели защищены ключом администратора</span>{error && <span className="text-red">{error}</span>}</footer>
+  </main>;
+}
+
+createRoot(document.getElementById("root")).render(<Dashboard />);

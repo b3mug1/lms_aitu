@@ -13,6 +13,7 @@ from app.bot.activity import ActivityTrackingMiddleware
 from app.core.database import create_engine_and_session_factory
 from app.storage.models import (
     MoodleUserAccountModel,
+    TelegramActivityEventModel,
     TelegramUserActivityModel,
 )
 
@@ -112,6 +113,21 @@ async def test_dashboard_requires_token_and_returns_aggregate_recent_counts(
                 "activity_window_seconds",
                 "updated_at",
             }
+            async with factory.begin() as session:
+                session.add_all([
+                    TelegramActivityEventModel(occurred_at=now - timedelta(hours=1)),
+                    TelegramActivityEventModel(occurred_at=now - timedelta(hours=1)),
+                    TelegramActivityEventModel(occurred_at=now - timedelta(hours=25)),
+                ])
+            headers = {"Authorization": "Bearer private-test-dashboard-token"}
+            users = await client.get("/admin/api/users", headers=headers)
+            assert users.status_code == 200
+            assert users.json()["users"][0]["telegram_user_id"] == 11
+            assert "encrypted_cookie" not in users.json()["users"][0]
+            activity = await client.get("/admin/api/activity?hours=24", headers=headers)
+            assert activity.status_code == 200
+            assert len(activity.json()["buckets"]) == 24
+            assert sum(item["interactions"] for item in activity.json()["buckets"]) == 2
     finally:
         await engine.dispose()
 

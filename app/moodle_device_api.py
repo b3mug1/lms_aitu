@@ -39,6 +39,7 @@ from app.lms.moodle_web import extract_sesskey, get_moodle_session_cookie, is_lo
 from app.storage.models import (
     MoodleDeviceModel,
     MoodleUserAccountModel,
+    TelegramActivityEventModel,
     PersonalSyncStateModel,
     SyncStateModel,
     TelegramUserActivityModel,
@@ -381,6 +382,82 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
             headers={"Cache-Control": "no-store"},
         )
+
+    @api.get("/admin/api/users", include_in_schema=False)
+    async def dashboard_users(
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        now = datetime.now(timezone.utc)
+        async with factory() as session:
+            rows = (
+                await session.execute(
+                    select(
+                        MoodleUserAccountModel,
+                        PersonalSyncStateModel.last_checked_at,
+                        MoodleDeviceModel.moodle_user_id,
+                        MoodleDeviceModel.device_hash,
+                        TelegramUserActivityModel.last_activity_at,
+                    )
+                    .outerjoin(
+                        PersonalSyncStateModel,
+                        PersonalSyncStateModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
+                    )
+                    .outerjoin(
+                        MoodleDeviceModel,
+                        MoodleDeviceModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
+                    )
+                    .outerjoin(
+                        TelegramUserActivityModel,
+                        TelegramUserActivityModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
+                    )
+                    .where(MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id)
+                    .order_by(MoodleUserAccountModel.updated_at.desc())
+                )
+            ).all()
+        users = [
+            {
+                "telegram_user_id": account.telegram_user_id,
+                "fullname": account.user_fullname,
+                "group": account.user_group,
+                "moodle_user_id": moodle_user_id,
+                "has_device": bool(device_hash),
+                "session_expired": bool(account.expired_notified),
+                "last_activity_at": as_utc(last_activity_at).isoformat() if last_activity_at else None,
+                "last_checked_at": as_utc(last_checked_at).isoformat() if last_checked_at else None,
+                "updated_at": as_utc(account.updated_at).isoformat() if account.updated_at else None,
+                "active_now": bool(last_activity_at and as_utc(last_activity_at) >= now - _ACTIVITY_WINDOW),
+            }
+            for account, last_checked_at, moodle_user_id, device_hash, last_activity_at in rows
+        ]
+        return JSONResponse({"users": users, "updated_at": now.isoformat()}, headers={"Cache-Control": "no-store"})
+
+    @api.get("/admin/api/activity", include_in_schema=False)
+    async def dashboard_activity(
+        authorization: Annotated[str | None, Header()] = None,
+        hours: Annotated[int, Query(ge=24, le=168, multiple_of=24)] = 168,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        now = datetime.now(timezone.utc)
+        start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours - 1)
+        async with factory() as session:
+            timestamps = (
+                await session.scalars(
+                    select(TelegramActivityEventModel.occurred_at)
+                    .where(TelegramActivityEventModel.occurred_at >= start)
+                )
+            ).all()
+        counts: dict[datetime, int] = {}
+        for timestamp in timestamps:
+            occurred = as_utc(timestamp)
+            if occurred is not None:
+                bucket = occurred.replace(minute=0, second=0, microsecond=0)
+                counts[bucket] = counts.get(bucket, 0) + 1
+        buckets = [
+            {"hour": (start + timedelta(hours=index)).isoformat(), "interactions": counts.get(start + timedelta(hours=index), 0)}
+            for index in range(hours)
+        ]
+        return JSONResponse({"buckets": buckets, "updated_at": now.isoformat()}, headers={"Cache-Control": "no-store"})
 
     @api.get("/admin/api/logs", include_in_schema=False)
     async def dashboard_logs(

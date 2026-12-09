@@ -2,18 +2,19 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.storage.models import TelegramUserActivityModel
+from app.storage.models import TelegramActivityEventModel, TelegramUserActivityModel
 
 logger = logging.getLogger(__name__)
+_last_event_prune_day = None
 
 
 class ActivityTrackingMiddleware(BaseMiddleware):
@@ -47,6 +48,7 @@ class ActivityTrackingMiddleware(BaseMiddleware):
         return False
 
     async def _record(self, telegram_user_id: int) -> None:
+        global _last_event_prune_day
         now = datetime.now(UTC)
         async with self._session_factory() as session:
             result = await session.execute(
@@ -62,13 +64,22 @@ class ActivityTrackingMiddleware(BaseMiddleware):
                     )
                 )
             try:
+                session.add(TelegramActivityEventModel(occurred_at=now))
+                if _last_event_prune_day != now.date():
+                    await session.execute(
+                        delete(TelegramActivityEventModel).where(
+                            TelegramActivityEventModel.occurred_at < now - timedelta(days=30)
+                        )
+                    )
                 await session.commit()
+                _last_event_prune_day = now.date()
             except IntegrityError:
-                # Two first-time updates for one user may race to insert the row.
+                # Concurrent first activity rows may race on their primary key.
                 await session.rollback()
                 await session.execute(
                     update(TelegramUserActivityModel)
                     .where(TelegramUserActivityModel.telegram_user_id == telegram_user_id)
                     .values(last_activity_at=now)
                 )
+                session.add(TelegramActivityEventModel(occurred_at=now))
                 await session.commit()
