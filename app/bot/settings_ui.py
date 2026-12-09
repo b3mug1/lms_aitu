@@ -232,6 +232,7 @@ def render_settings_main(
                     style="success" if (connected or is_owner) else "primary",
                 )
             ],
+            [InlineKeyboardButton(text=t("btn_back", lang), callback_data="menu:main")],
         ]
     )
     return text, markup

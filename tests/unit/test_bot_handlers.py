@@ -273,9 +273,17 @@ async def test_bot_commands_and_chat_authorization(
     assert tg_session.edited_markups[-1] == MAIN_MENU
     assert not tg_session.sent_texts
 
-    tg_session.sent_texts.clear()
-    await dp.feed_update(bot, _make_callback_update(17, sample_settings.telegram_chat_id, "menu:scholarship"))
-    assert "Стипендия по предметам" in tg_session.sent_texts[-1][1]
+    for update_id, action in enumerate(
+        ("scholarship", "status", "profile", "settings", "help", "check"), start=30
+    ):
+        edits_before = len(tg_session.edited_texts)
+        await dp.feed_update(
+            bot, _make_callback_update(update_id, sample_settings.telegram_chat_id, f"menu:{action}")
+        )
+        assert len(tg_session.edited_texts) == edits_before + 1
+        assert tg_session.edited_markups[-1].inline_keyboard[-1][0].callback_data == "menu:main"
+    assert any("Стипендия по предметам" in text for text in tg_session.edited_texts)
+    assert not tg_session.sent_texts
 
     # 7. /setcookie updates cookie and persists in sync_state
     tg_session.sent_texts.clear()

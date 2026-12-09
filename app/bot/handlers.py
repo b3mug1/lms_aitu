@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from html import escape
 from time import monotonic
 
@@ -197,6 +198,27 @@ def _main_menu_back(lang: str) -> list[InlineKeyboardButton]:
     return [InlineKeyboardButton(text=t("btn_back", lang), callback_data="menu:main")]
 
 
+def _with_main_menu_back(
+    lang: str, markup: InlineKeyboardMarkup | None = None
+) -> InlineKeyboardMarkup:
+    rows = markup.inline_keyboard if markup else []
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, _main_menu_back(lang)])
+
+
+async def _respond_menu(
+    message: Message,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    *,
+    lang: str,
+    inline: bool,
+) -> None:
+    if inline:
+        await _edit_menu_screen(message, text, _with_main_menu_back(lang, reply_markup))
+    else:
+        await message.answer(text, reply_markup=reply_markup)
+
+
 async def _edit_menu_screen(
     message: Message,
     text: str,
@@ -365,22 +387,20 @@ def create_bot_router(
                     "kk": "Кеңейтімді автоқосу серверде әлі бапталмаған.",
                     "ru": "Автоподключение расширения пока не настроено на сервере.",
                     "en": "Extension auto-pairing is not configured on the server yet.",
-                }[normalize_language(lang)]
+                }[normalize_language(lang)],
+                reply_markup=_with_main_menu_back(lang),
             )
             return
         code = await create_pairing_code(session_factory, user_id)
+        open_moodle = InlineKeyboardButton(
+            text=t("btn_open_moodle", lang),
+            url=f"{settings.moodle_base_url.rstrip('/')}/my/",
+            style="primary",
+        )
         sent_message = await target_message.answer(
             t("pair_prompt", lang, ext_url=CHROME_EXTENSION_URL, code=escape(code)),
-            reply_markup=InlineKeyboardMarkup(
-                inline_keyboard=[
-                    [
-                        InlineKeyboardButton(
-                            text=t("btn_open_moodle", lang),
-                            url=f"{settings.moodle_base_url.rstrip('/')}/my/",
-                            style="primary",
-                        )
-                    ]
-                ]
+            reply_markup=_with_main_menu_back(
+                lang, InlineKeyboardMarkup(inline_keyboard=[[open_moodle]])
             ),
         )
         await save_pairing_message_id(session_factory, user_id, sent_message.message_id)
@@ -573,13 +593,7 @@ def create_bot_router(
     ) -> tuple[bool, LMSSnapshot | None]:
         """Load only the calling private user's Moodle account and live data."""
         async def respond(text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
-            if inline:
-                rows = reply_markup.inline_keyboard if reply_markup else []
-                await _edit_menu_screen(
-                    message, text, InlineKeyboardMarkup(inline_keyboard=[*rows, _main_menu_back(lang)])
-                )
-            else:
-                await message.answer(text, reply_markup=reply_markup)
+            await _respond_menu(message, text, reply_markup, lang=lang, inline=inline)
 
         lang = prefs.language if prefs else "ru"
         is_owner = (
@@ -687,7 +701,7 @@ def create_bot_router(
     async def cmd_help(message: Message, *, inline: bool = False) -> None:
         if message.from_user is not None:
             _clear_awaiting_cookie(message.from_user.id)
-        if inline or (message.text and message.text.split(maxsplit=1)[0] in ("/start", "/menu")):
+        if message.text and message.text.split(maxsplit=1)[0] in ("/start", "/menu"):
             respond = _edit_menu_screen if inline else Message.answer
             if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
                 if (
@@ -759,36 +773,50 @@ def create_bot_router(
                 and await user_account_exists(session_factory, message.from_user.id)
             )
             reply_menu = build_main_menu(lang) if connected else build_connect_menu(lang)
-            await message.answer(t("help_body", lang), reply_markup=reply_menu)
+            await _respond_menu(
+                message, t("help_body", lang), reply_menu if not inline else None,
+                lang=lang, inline=inline,
+            )
             return
         if not await _is_authorized_message(message):
             return
-        await message.answer(
+        await _respond_menu(
+            message,
             t("help_body", "ru")
             + (
                 "\n\nДля обновления сессии владельца доступна команда <code>/setcookie</code>."
                 if message.chat.id == settings.telegram_chat_id
                 else ""
             ),
-            reply_markup=MAIN_MENU,
+            reply_markup=MAIN_MENU if not inline else None,
+            lang="ru",
+            inline=inline,
         )
 
     @router.message(Command("connect"))
     @router.message(F.text.in_(menu_variants("connect")))
-    async def cmd_connect(message: Message, command: CommandObject | None = None) -> None:
+    async def cmd_connect(
+        message: Message, command: CommandObject | None = None, *, inline: bool = False
+    ) -> None:
         """Verify a user's private Moodle session and return only their profile and courses."""
         if message.from_user is not None:
             _clear_awaiting_cookie(message.from_user.id)
         if message.chat.type != "private":
-            await message.answer("<b>Ограничение доступа</b>\n\nОтправка cookie поддерживается исключительно в личном чате с ботом.")
+            await _respond_menu(
+                message,
+                "<b>Ограничение доступа</b>\n\nОтправка cookie поддерживается исключительно в личном чате с ботом.",
+                lang="ru",
+                inline=inline,
+            )
             return
 
         prefs = await _get_prefs(message.from_user.id if message.from_user else None)
         lang = prefs.language
+        respond = partial(_respond_menu, message, lang=lang, inline=inline)
         cookie_value = (command.args or "").strip() if command else ""
         if not cookie_value:
             if message.chat.id == settings.telegram_chat_id and settings.moodle_sso_profile_dir:
-                await message.answer(
+                await respond(
                     "<b>Подключение к системе Moodle</b>\n\n"
                     "Сессия владельца обновляется автоматически с использованием сохранённого профиля Microsoft. "
                     "Для немедленной проверки подключения используйте команду /check.\n\n"
@@ -797,10 +825,10 @@ def create_bot_router(
                 )
                 return
             if message.from_user is None:
-                await message.answer("Не удалось определить Telegram-пользователя.")
+                await respond("Не удалось определить Telegram-пользователя.")
                 return
             if settings.moodle_cookie_encryption_key is None:
-                await message.answer(t("personal_not_configured", lang))
+                await respond(t("personal_not_configured", lang))
                 return
             rows = [
                 [
@@ -829,7 +857,7 @@ def create_bot_router(
                     ]
                 )
             markup = InlineKeyboardMarkup(inline_keyboard=rows)
-            await message.answer(
+            await respond(
                 t("connect_instruction", lang, ext_url=CHROME_EXTENSION_URL),
                 reply_markup=markup,
             )
@@ -853,14 +881,20 @@ def create_bot_router(
 
     @router.message(Command("connect_device"))
     @router.message(F.text.in_(menu_variants("connect_device")))
-    async def cmd_connect_device(message: Message) -> None:
+    async def cmd_connect_device(message: Message, *, inline: bool = False) -> None:
         if message.chat.type != "private" or message.from_user is None:
-            await message.answer("Откройте личный чат с ботом и отправьте /connect_device.")
+            await _respond_menu(
+                message, "Откройте личный чат с ботом и отправьте /connect_device.",
+                lang="ru", inline=inline,
+            )
             return
         _clear_awaiting_cookie(message.from_user.id)
         prefs = await _get_prefs(message.from_user.id)
         if message.chat.id == settings.telegram_chat_id:
-            await message.answer("Эта команда предназначена для личных аккаунтов пользователей.")
+            await _respond_menu(
+                message, "Эта команда предназначена для личных аккаунтов пользователей.",
+                lang=prefs.language, inline=inline,
+            )
             return
         await _send_device_pairing_prompt(message, message.from_user.id, lang=prefs.language)
 
@@ -900,7 +934,7 @@ def create_bot_router(
 
     @router.message(Command("settings"))
     @router.message(F.text.in_(menu_variants("settings")))
-    async def cmd_settings(message: Message) -> None:
+    async def cmd_settings(message: Message, *, inline: bool = False) -> None:
         if message.chat.type != "private" and not await _is_authorized_message(message):
             return
         if message.from_user is not None:
@@ -930,7 +964,10 @@ def create_bot_router(
             has_device=has_device,
             is_owner=is_owner,
         )
-        await message.answer(text, reply_markup=markup)
+        if inline:
+            await _edit_menu_screen(message, text, markup)
+        else:
+            await message.answer(text, reply_markup=markup)
 
     @router.callback_query(F.data.startswith("set:"))
     async def cb_settings(callback: CallbackQuery) -> None:
@@ -1421,7 +1458,7 @@ def create_bot_router(
             await callback.answer()
         except TelegramBadRequest:
             pass
-        await msg.answer(prompt_text, reply_markup=markup)
+        await msg.answer(prompt_text, reply_markup=_with_main_menu_back(lang, markup))
 
     @router.callback_query(F.data == "session:pair_code")
     async def cb_session_pair_code(callback: CallbackQuery) -> None:
@@ -1471,7 +1508,7 @@ def create_bot_router(
 
     @router.message(Command("check"))
     @router.message(F.text.in_(menu_variants("check")))
-    async def cmd_check(message: Message) -> None:
+    async def cmd_check(message: Message, *, inline: bool = False) -> None:
         is_owner_chat = (
             message.chat.id == settings.telegram_chat_id
             or (message.from_user and message.from_user.id == settings.telegram_chat_id)
@@ -1480,16 +1517,18 @@ def create_bot_router(
             message.from_user.id if message.from_user else message.chat.id
         )
         lang = prefs.language
+        respond = partial(_respond_menu, message, lang=lang, inline=inline)
+        menu = None if inline else build_main_menu(lang)
         if not is_owner_chat and message.chat.type == "private" and message.from_user is not None:
             check_key = (settings.database_url, message.from_user.id)
             last_check = _personal_check_timestamps.get(check_key)
             if last_check is not None and (monotonic() - last_check) < _PERSONAL_CHECK_COOLDOWN_SECONDS:
-                await message.answer(
+                await respond(
                     t("check_cooldown", lang),
-                    reply_markup=build_main_menu(lang),
+                    reply_markup=menu,
                 )
                 return
-        personal, snapshot = await _personal_snapshot(message, refresh=True, prefs=prefs)
+        personal, snapshot = await _personal_snapshot(message, refresh=True, prefs=prefs, inline=inline)
         if personal:
             if snapshot is None:
                 return
@@ -1515,7 +1554,7 @@ def create_bot_router(
                 include_placeholders=True,
                 lang=lang,
             )
-            await message.answer(
+            await respond(
                 "\n".join(
                     [
                         t("check_done_summary", lang),
@@ -1529,7 +1568,7 @@ def create_bot_router(
                         t("check_upcoming_line", lang, upcoming=upcoming),
                     ]
                 ),
-                reply_markup=build_main_menu(lang),
+                reply_markup=menu,
             )
             return
         if not await _is_authorized_message(message):
@@ -1539,33 +1578,34 @@ def create_bot_router(
             state = await repo.get_or_create_sync_state()
             now_dt = datetime.now(timezone.utc)
             if state.last_success_at and (now_dt - state.last_success_at).total_seconds() < 60:
-                await message.answer(
+                await respond(
                     "<b>Данные актуальны</b>\n\n"
                     "Синхронизация с Moodle выполнена менее минуты назад.\n"
                     "Для просмотра дисциплин и сроков сдачи используйте меню ниже.",
-                    reply_markup=MAIN_MENU,
+                    reply_markup=MAIN_MENU if not inline else None,
                 )
                 return
 
-        await message.answer("Выполняется синхронизация с Moodle...")
+        if not inline:
+            await message.answer("Выполняется синхронизация с Moodle...")
         report = await sync_service.sync_once(trigger="manual")
         if not report.ok:
-            await message.answer(
+            await respond(
                 f"<b>Ошибка синхронизации с Moodle</b>\n\n{format_sync_error(report.error)}"
             )
             return
 
         if report.skipped:
-            await message.answer("Синхронизация с Moodle уже выполняется. Повторите запрос позднее.")
+            await respond("Синхронизация с Moodle уже выполняется. Повторите запрос позднее.")
         elif report.notifications_sent == 0:
-            await message.answer("<b>Синхронизация завершена</b>\n\nНовых изменений не обнаружено.")
+            await respond("<b>Синхронизация завершена</b>\n\nНовых изменений не обнаружено.")
         elif report.is_bootstrap:
-            await message.answer(
+            await respond(
                 "<b>Первичная синхронизация завершена</b>\n\n"
                 "Перечень дисциплин и график сроков сдачи доступны в меню ниже."
             )
         else:
-            await message.answer(
+            await respond(
                 "<b>Синхронизация завершена</b>\n\n"
                 f"Отправлено уведомлений: <b>{report.notifications_sent}</b>\n"
                 f"• <b>Оценки:</b> {report.new_grades + report.updated_grades}\n"
@@ -1715,7 +1755,7 @@ def create_bot_router(
     @router.message(F.text.in_(menu_variants("scholarship")))
     @router.message(F.text == "Шансы на стипендию")
     async def cmd_scholarship(
-        message: Message, command: CommandObject | None = None
+        message: Message, command: CommandObject | None = None, *, page: int | None = None
     ) -> None:
         prefs = await _get_prefs(
             message.from_user.id if message.from_user else message.chat.id
@@ -1756,7 +1796,7 @@ def create_bot_router(
             await message.answer(t("scholarship_usage", lang))
             return
 
-        personal, snapshot = await _personal_snapshot(message, prefs=prefs)
+        personal, snapshot = await _personal_snapshot(message, prefs=prefs, inline=page is not None)
         if personal:
             if snapshot is None:
                 return
@@ -1768,8 +1808,9 @@ def create_bot_router(
                 analyses.append(
                     analyze_course_scholarship(c.id, c.name, c_grades, lang=lang)
                 )
-            await _reply_chunked(
-                message, format_courses_scholarship_summary(analyses, lang=lang)
+            await _render_menu_result(
+                message, format_courses_scholarship_summary(analyses, lang=lang),
+                lang=lang, page=page, action="scholarship",
             )
             return
 
@@ -1786,8 +1827,9 @@ def create_bot_router(
                     analyze_course_scholarship(c.id, c.name, c_grades, lang=lang)
                 )
 
-        await _reply_chunked(
-            message, format_courses_scholarship_summary(analyses, lang=lang)
+        await _render_menu_result(
+            message, format_courses_scholarship_summary(analyses, lang=lang),
+            lang=lang, page=page, action="scholarship",
         )
 
     async def _show_recent_grades(
@@ -1968,11 +2010,12 @@ def create_bot_router(
 
     @router.message(Command("profile"))
     @router.message(F.text.in_(menu_variants("profile")))
-    async def cmd_profile(message: Message) -> None:
+    async def cmd_profile(message: Message, *, inline: bool = False) -> None:
         prefs = await _get_prefs(
             message.from_user.id if message.from_user else message.chat.id
         )
         lang = prefs.language
+        respond = partial(_respond_menu, message, lang=lang, inline=inline)
         is_owner = (
             message.chat.id == settings.telegram_chat_id
             or (message.from_user and message.from_user.id == settings.telegram_chat_id)
@@ -1982,11 +2025,11 @@ def create_bot_router(
                 if not await _is_authorized_message(message):
                     return
             if message.from_user is None:
-                await message.answer("Не удалось определить Telegram-пользователя.")
+                await respond("Не удалось определить Telegram-пользователя.")
                 return
             account = await get_user_account(session_factory, message.from_user.id)
             if account is None:
-                await message.answer(
+                await respond(
                     t("moodle_not_connected", lang),
                     reply_markup=build_connect_menu(lang),
                 )
@@ -1995,7 +2038,7 @@ def create_bot_router(
             group = account.user_group
             barcode = account.user_barcode
             if not (fullname and group and barcode):
-                _, snapshot = await _personal_snapshot(message, refresh=True, prefs=prefs)
+                _, snapshot = await _personal_snapshot(message, refresh=True, prefs=prefs, inline=inline)
                 if snapshot is None:
                     return
                 fullname = snapshot.user_fullname or fullname
@@ -2008,9 +2051,9 @@ def create_bot_router(
                     user_group=group,
                     user_barcode=barcode,
                 )
-            await message.answer(
+            await respond(
                 format_student_profile_card(fullname, group, barcode, lang=lang),
-                reply_markup=build_main_menu(lang),
+                reply_markup=build_main_menu(lang) if not inline else None,
             )
             return
 
@@ -2022,27 +2065,28 @@ def create_bot_router(
         if not (state.user_fullname and state.user_group and state.user_barcode):
             report = await sync_service.sync_once(trigger="profile")
             if not report.ok and not state.user_fullname:
-                await message.answer(
+                await respond(
                     f"<b>Ошибка получения профиля</b>\n\nНе удалось загрузить данные профиля из Moodle.\n{format_sync_error(report.error, lang=lang)}"
                 )
                 return
             async with session_factory() as session:
                 repo = LMSRepository(session)
                 state = await repo.get_or_create_sync_state()
-        await message.answer(
+        await respond(
             format_student_profile_card(
                 state.user_fullname, state.user_group, state.user_barcode, lang=lang
             ),
-            reply_markup=build_main_menu(lang),
+            reply_markup=build_main_menu(lang) if not inline else None,
         )
 
     @router.message(Command("status"))
     @router.message(F.text.in_(menu_variants("status")))
-    async def cmd_status(message: Message) -> None:
+    async def cmd_status(message: Message, *, inline: bool = False) -> None:
         prefs = await _get_prefs(
             message.from_user.id if message.from_user else message.chat.id
         )
         lang = prefs.language
+        respond = partial(_respond_menu, message, lang=lang, inline=inline)
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
             account = (
                 await get_user_account(session_factory, message.from_user.id)
@@ -2057,7 +2101,7 @@ def create_bot_router(
                     include_placeholders=True,
                     lang=lang,
                 )
-                await message.answer(
+                await respond(
                     "\n".join(
                         [
                             t("status_personal_title", lang),
@@ -2066,10 +2110,10 @@ def create_bot_router(
                             t("status_personal_refresh_hint", lang),
                         ]
                     ),
-                    reply_markup=build_main_menu(lang),
+                    reply_markup=build_main_menu(lang) if not inline else None,
                 )
             else:
-                await message.answer(
+                await respond(
                     t("moodle_not_connected", lang),
                     reply_markup=build_connect_menu(lang),
                 )
@@ -2079,7 +2123,7 @@ def create_bot_router(
         async with session_factory() as session:
             repo = LMSRepository(session)
             state = await repo.get_or_create_sync_state()
-        await message.answer(
+        await respond(
             format_sync_status(state, prefs.tz_info(settings.tz_info), lang=lang)
         )
 
@@ -2098,40 +2142,40 @@ def create_bot_router(
         action, _, raw_page = (callback.data or "").removeprefix("menu:").partition(":")
         bot_ref = callback.bot or callback.message.bot
         actor_msg = callback.message.model_copy(
-            update={"from_user": callback.from_user, "text": f"/{action}"}
+            update={"from_user": callback.from_user, "text": "/menu" if action == "main" else f"/{action}"}
         )
         if bot_ref is not None:
             actor_msg = actor_msg.as_(bot_ref)
 
         if action == "main":
             await cmd_help(actor_msg, inline=True)
-        elif action in ("deadlines", "grades"):
+        elif action in ("deadlines", "grades", "scholarship"):
             try:
                 page = int(raw_page) if raw_page else 0
             except ValueError:
                 return
-            if action == "deadlines":
-                await cmd_deadlines(actor_msg, page=page)
-            else:
-                await menu_grades(actor_msg, page=page)
+            handler = {
+                "deadlines": cmd_deadlines,
+                "grades": menu_grades,
+                "scholarship": cmd_scholarship,
+            }[action]
+            await handler(actor_msg, page=page)
         elif action == "courses":
             await menu_courses(actor_msg, inline=True)
-        elif action == "scholarship":
-            await cmd_scholarship(actor_msg)
         elif action == "check":
-            await cmd_check(actor_msg)
+            await cmd_check(actor_msg, inline=True)
         elif action == "status":
-            await cmd_status(actor_msg)
+            await cmd_status(actor_msg, inline=True)
         elif action == "profile":
-            await cmd_profile(actor_msg)
+            await cmd_profile(actor_msg, inline=True)
         elif action == "settings":
-            await cmd_settings(actor_msg)
+            await cmd_settings(actor_msg, inline=True)
         elif action == "connect":
-            await cmd_connect(actor_msg)
+            await cmd_connect(actor_msg, inline=True)
         elif action == "connect_device":
-            await cmd_connect_device(actor_msg)
+            await cmd_connect_device(actor_msg, inline=True)
         elif action == "help":
-            await cmd_help(actor_msg)
+            await cmd_help(actor_msg, inline=True)
 
     @router.message(F.text)
     async def unknown_text(message: Message) -> None:
