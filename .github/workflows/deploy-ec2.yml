@@ -60,6 +60,7 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new /tmp/moodle-notifier-release.tar.gz "$EC2_USER@$EC2_HOST:/tmp/moodle-notifier-release.tar.gz"
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$EC2_USER@$EC2_HOST" 'bash -s' <<'REMOTE'
+            set -x
             set -euo pipefail
             TARGET="$HOME/moodle_tg_notifier"
             STAGE=$(mktemp -d)
