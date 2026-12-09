@@ -109,3 +109,66 @@ async def test_device_api_enforces_body_limit_security_headers_and_rate_limit(tm
             assert 429 in statuses
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_session_refresh_notifies_telegram_only_when_previously_expired(
+    tmp_path, sample_settings, monkeypatch
+):
+    from app.storage.models import MoodleUserAccountModel
+
+    settings = sample_settings.model_copy(
+        update={
+            "database_url": f"sqlite+aiosqlite:///{(tmp_path / 'restore_notify.db').as_posix()}",
+            "moodle_device_api_url": "https://bot.example.edu",
+            "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+        }
+    )
+
+    async def verify(_, cookie):
+        return 11, cookie
+
+    sent_messages: list[tuple[int, str]] = []
+
+    async def fake_send(_settings, telegram_user_id, text, reply_markup=None):
+        sent_messages.append((telegram_user_id, text))
+        return True
+
+    monkeypatch.setattr("app.moodle_device_api.verify_moodle_session", verify)
+    monkeypatch.setattr("app.moodle_device_api.send_telegram_bot_message", fake_send)
+
+    app = device_api.create_app(settings)
+    engine, factory = create_engine_and_session_factory(settings.database_url)
+    try:
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://bot.example.edu"
+        ) as client:
+            code = await create_pairing_code(factory, 77)
+            pair_resp = await client.post(
+                "/v1/pair",
+                headers={"Authorization": f"Bearer {code}"},
+                json={"cookie": "initial"},
+            )
+            assert pair_resp.status_code == 200
+            device_headers = {"Authorization": f"Bearer {pair_resp.json()['device_token']}"}
+            assert sent_messages == []
+
+            # Mark account as expired & notified
+            async with factory.begin() as session:
+                acc = await session.get(MoodleUserAccountModel, 77)
+                assert acc is not None
+                acc.expired_notified = True
+
+            # First extension refresh sends restoration notification and resets flag
+            resp1 = await client.post("/v1/session", headers=device_headers, json={"cookie": "renewed_1"})
+            assert resp1.status_code == 204
+            assert len(sent_messages) == 1
+            assert sent_messages[0][0] == 77
+            assert "восстановлена" in sent_messages[0][1]
+
+            # Subsequent refresh does not spam
+            resp2 = await client.post("/v1/session", headers=device_headers, json={"cookie": "renewed_2"})
+            assert resp2.status_code == 204
+            assert len(sent_messages) == 1
+    finally:
+        await engine.dispose()

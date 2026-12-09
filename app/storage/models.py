@@ -182,3 +182,16 @@ class PersonalSyncStateModel(Base):
     course_files_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     attendance_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     last_checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class UserPreferenceModel(Base):
+    """Per-user bot configuration (language, notification filters, deadlines, quiet hours)."""
+
+    __tablename__ = "user_preferences"
+
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    language: Mapped[str] = mapped_column(String(8), default="ru", nullable=False)
+    settings_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
+    )

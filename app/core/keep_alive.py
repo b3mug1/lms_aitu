@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
+
 from bs4 import BeautifulSoup
 import httpx
 from sqlalchemy import select, update
@@ -12,7 +14,15 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.core.config import Settings
+from app.core.i18n import t
 from app.core.moodle_devices import has_paired_device
+from app.core.user_preferences import (
+    UserPreferences,
+    default_preferences,
+    is_in_quiet_hours,
+    load_preferences_map,
+    load_user_preferences,
+)
 from app.core.user_sessions import (
     UserSessionError,
     decrypt_cookie,
@@ -29,32 +39,27 @@ def build_session_expired_prompt(
     *,
     has_paired_device: bool,
     device_api_enabled: bool,
+    lang: str = "ru",
 ) -> tuple[str, InlineKeyboardMarkup]:
-    """Build an expired-session notice with a one-click 'Open Moodle' button."""
+    """Build an expired-session notice with Moodle and interactive session-refresh buttons."""
     moodle_url = f"{moodle_base_url.rstrip('/')}/my/"
-    markup = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="Открыть Moodle", url=moodle_url)]
-        ]
-    )
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(text=t("btn_open_moodle", lang), url=moodle_url)],
+        [InlineKeyboardButton(text=t("btn_refresh_session", lang), callback_data="session:refresh")],
+    ]
     if has_paired_device:
-        action_hint = (
-            "Нажмите <b>«Открыть Moodle»</b> ниже в браузере с расширением и войдите — "
-            "сессия восстановится автоматически. Либо обновите её вручную через /connect."
-        )
+        action_hint = t("expired_hint_paired", lang)
     elif device_api_enabled:
-        action_hint = (
-            "Чтобы снова получать обновления, нажмите <b>«Открыть Moodle»</b>, войдите в аккаунт "
-            "и отправьте /connect (или подключите расширение через /connect_device)."
+        rows.append(
+            [InlineKeyboardButton(text=t("btn_connect_extension", lang), callback_data="session:pair_code")]
         )
+        action_hint = t("expired_hint_device_api", lang)
     else:
-        action_hint = (
-            "Чтобы снова получать обновления, нажмите <b>«Открыть Moodle»</b>, войдите в аккаунт "
-            "и отправьте /connect."
-        )
+        action_hint = t("expired_hint_manual", lang)
+    markup = InlineKeyboardMarkup(inline_keyboard=rows)
     text = (
-        "⚠️ <b>Сессия в Moodle была завершена</b>\n\n"
-        "Возможно, вы нажали «Выход» на сайте Moodle или университет сбросил старые токены.\n"
+        f"{t('expired_title', lang)}\n\n"
+        f"{t('expired_reason', lang)}\n"
         f"{action_hint}"
     )
     return text, markup
@@ -66,6 +71,7 @@ async def _touch_single_user(
     account: MoodleUserAccountModel,
     bot: Bot | None,
     semaphore: asyncio.Semaphore,
+    prefs: UserPreferences | None = None,
 ) -> str:
     """
     Touch a single user's Moodle session on lms.astanait.edu.kz.
@@ -133,18 +139,27 @@ async def _touch_single_user(
                     has_device = await has_paired_device(
                         session_factory, account.telegram_user_id
                     )
+                    user_prefs = prefs or await load_user_preferences(
+                        settings, session_factory, account.telegram_user_id
+                    )
                     text, markup = build_session_expired_prompt(
                         settings.moodle_base_url,
                         has_paired_device=has_device,
                         device_api_enabled=bool(settings.moodle_device_api_url),
+                        lang=user_prefs.language,
                     )
+                    send_kwargs: dict[str, object] = {
+                        "chat_id": account.telegram_user_id,
+                        "text": text,
+                        "parse_mode": "HTML",
+                        "reply_markup": markup,
+                    }
+                    if user_prefs.quiet_mode == "silent" and is_in_quiet_hours(
+                        user_prefs, datetime.now(timezone.utc), settings.tz_info
+                    ):
+                        send_kwargs["disable_notification"] = True
                     try:
-                        await bot.send_message(
-                            chat_id=account.telegram_user_id,
-                            text=text,
-                            parse_mode="HTML",
-                            reply_markup=markup,
-                        )
+                        await bot.send_message(**send_kwargs)
                     except TelegramAPIError as err:
                         logger.debug(
                             "Could not notify user %s about expired session: %s",
@@ -210,9 +225,23 @@ async def keep_alive_all_student_sessions(
     if not accounts:
         return {"total": 0, "active": 0, "rotated": 0, "expired": 0, "errors": 0}
 
+    prefs_map = await load_preferences_map(
+        settings, session_factory, [acc.telegram_user_id for acc in accounts]
+    )
+    fallback_prefs = default_preferences(settings)
     semaphore = asyncio.Semaphore(5)
     results = await asyncio.gather(
-        *(_touch_single_user(settings, session_factory, acc, bot, semaphore) for acc in accounts),
+        *(
+            _touch_single_user(
+                settings,
+                session_factory,
+                acc,
+                bot,
+                semaphore,
+                prefs_map.get(acc.telegram_user_id, fallback_prefs),
+            )
+            for acc in accounts
+        ),
         return_exceptions=True,
     )
 

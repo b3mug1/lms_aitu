@@ -118,6 +118,7 @@ async def update_user_profile(
     user_fullname: str | None = None,
     user_group: str | None = None,
     user_barcode: str | None = None,
+    expired_notified: bool | None = None,
 ) -> None:
     async with session_factory() as session:
         account = await session.get(MoodleUserAccountModel, telegram_user_id)
@@ -129,6 +130,8 @@ async def update_user_profile(
             account.user_group = user_group
         if user_barcode:
             account.user_barcode = user_barcode
+        if expired_notified is not None:
+            account.expired_notified = expired_notified
         await session.commit()
 
 

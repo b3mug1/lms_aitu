@@ -13,6 +13,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.user_preferences import (
+    default_preferences,
+    is_in_quiet_hours,
+    load_preferences_map,
+)
 from app.core.user_sessions import UserSessionError, decrypt_cookie, encrypt_cookie
 from app.lms.base import LMSError
 from app.lms.client import AutoMoodleClient
@@ -52,26 +57,43 @@ async def sync_personal_accounts(
             )).all()
         )
     result["accounts"] = len(account_ids)
+    prefs_map = await load_preferences_map(settings, session_factory, account_ids)
+    fallback_prefs = default_preferences(settings)
     deadline = monotonic() + 30
 
     for user_id in account_ids:
         if monotonic() >= deadline:
             break
+        prefs = prefs_map.get(user_id, fallback_prefs)
+        lang = prefs.language
+        user_tz = prefs.tz_info(settings.tz_info)
+        muted_ids = prefs.muted_course_ids()
+        now_for_quiet = datetime.now(timezone.utc)
+        in_quiet = is_in_quiet_hours(prefs, now_for_quiet, settings.tz_info)
+        defer_now = prefs.quiet_mode == "defer" and in_quiet
+        silent_now = prefs.quiet_mode == "silent" and in_quiet
         try:
-            # Drain any messages left by an interrupted previous run before
-            # fetching a newer snapshot for this account.
+            # Drain any messages left by an interrupted or deferred previous run
+            # before fetching a newer snapshot for this account.
             async with session_factory() as session:
                 state = await session.get(PersonalSyncStateModel, user_id)
                 pending = json.loads(state.pending_messages_json) if state else []
-            while pending:
-                await bot.send_message(chat_id=user_id, text=pending[0])
-                pending.pop(0)
-                async with session_factory() as session:
-                    state = await session.get(PersonalSyncStateModel, user_id)
-                    if state is not None:
-                        state.pending_messages_json = json.dumps(pending)
-                        await session.commit()
-                result["sent"] += 1
+            if not defer_now:
+                while pending:
+                    send_kwargs: dict[str, object] = {
+                        "chat_id": user_id,
+                        "text": pending[0],
+                    }
+                    if silent_now:
+                        send_kwargs["disable_notification"] = True
+                    await bot.send_message(**send_kwargs)
+                    pending.pop(0)
+                    async with session_factory() as session:
+                        state = await session.get(PersonalSyncStateModel, user_id)
+                        if state is not None:
+                            state.pending_messages_json = json.dumps(pending)
+                            await session.commit()
+                    result["sent"] += 1
 
             async with session_factory() as session:
                 account = await session.get(MoodleUserAccountModel, user_id)
@@ -147,37 +169,60 @@ async def sync_personal_accounts(
                 for grade in snapshot.grades:
                     if is_attendance_grade(grade):
                         continue
+                    if not prefs.notify_grades or grade.course_id in muted_ids:
+                        continue
                     old = previous_grades.get(grade.id)
                     if old is None:
-                        messages.append(format_grade_notification(grade))
+                        messages.append(format_grade_notification(grade, lang=lang))
                     elif old != grades[grade.id]:
                         messages.append(
                             format_grade_notification(
-                                grade, is_update=True, old_grade=old[0]
+                                grade, is_update=True, old_grade=old[0], lang=lang
                             )
                         )
 
                 for item in snapshot.assignments:
+                    if item.course_id in muted_ids:
+                        continue
                     old = previous_assignments.get(item.id)
                     if old is None:
-                        messages.append(format_new_assignment(item, settings.tz_info, now))
-                    elif old[0] != assignments[item.id][0]:
+                        if prefs.notify_new_assignments:
+                            messages.append(
+                                format_new_assignment(item, user_tz, now, lang=lang)
+                            )
+                    elif old[0] != assignments[item.id][0] and prefs.notify_deadline_changes:
                         old_due = datetime.fromisoformat(old[0]) if old[0] else None
                         messages.append(
-                            format_deadline_changed(item, old_due, settings.tz_info, now)
+                            format_deadline_changed(item, old_due, user_tz, now, lang=lang)
                         )
 
-                    if item.due_at and not item.submitted:
+                    if (
+                        prefs.notify_deadline_reminders
+                        and item.due_at
+                        and not (item.submitted and prefs.skip_submitted_deadlines)
+                    ):
                         due_at = item.due_at.astimezone(timezone.utc)
                         reminder_key = f"{item.id}:{due_at.isoformat()}"
                         remaining_minutes = (due_at - now).total_seconds() / 60
-                        thresholds = settings.deadline_reminder_minutes
-                        matching = [threshold for threshold in thresholds if 0 < remaining_minutes <= threshold]
+                        thresholds = prefs.reminder_minutes()
+                        matching = [
+                            threshold for threshold in thresholds if 0 < remaining_minutes <= threshold
+                        ]
                         if matching and reminder_key not in reminded:
-                            messages.append(format_deadline_reminder(item, min(matching), settings.tz_info, now))
+                            messages.append(
+                                format_deadline_reminder(
+                                    item, min(matching), user_tz, now, lang=lang
+                                )
+                            )
                             reminded.add(reminder_key)
 
-                state.course_files_json, file_messages = diff_course_files(snapshot, state.course_files_json)
+                state.course_files_json, file_messages = diff_course_files(
+                    snapshot,
+                    state.course_files_json,
+                    lang=lang,
+                    muted_course_ids=muted_ids,
+                    emit_messages=prefs.notify_course_files,
+                )
                 messages.extend(file_messages)
                 grades_by_id = {grade.id: grade for grade in snapshot.grades}
                 state.attendance_json, attendance_messages = diff_attendance(
@@ -206,9 +251,20 @@ async def sync_personal_accounts(
                         for grade_id, vals in previous_grades.items()
                         if isinstance(vals, list) and vals
                     },
+                    lang=lang,
+                    attendance_mode=prefs.attendance_mode,
+                    attendance_alert_threshold=prefs.attendance_alert_threshold,
+                    muted_course_ids=muted_ids,
                 )
                 messages.extend(attendance_messages)
-                pending = [chunk for message in messages for chunk in split_telegram_message(message)]
+                existing_pending = (
+                    json.loads(state.pending_messages_json)
+                    if defer_now and state.pending_messages_json
+                    else []
+                )
+                pending = existing_pending + [
+                    chunk for message in messages for chunk in split_telegram_message(message)
+                ]
                 # Moodle can omit items from a snapshot and return them on a later poll.
                 state.grades_json = json.dumps(previous_grades | grades)
                 state.assignments_json = json.dumps(previous_assignments | assignments)
@@ -217,15 +273,19 @@ async def sync_personal_accounts(
                 state.last_checked_at = now
                 await session.commit()
 
-            while pending:
-                await bot.send_message(chat_id=user_id, text=pending[0])
-                pending.pop(0)
-                async with session_factory() as session:
-                    state = await session.get(PersonalSyncStateModel, user_id)
-                    if state is not None:
-                        state.pending_messages_json = json.dumps(pending)
-                        await session.commit()
-                result["sent"] += 1
+            if not defer_now:
+                while pending:
+                    send_kwargs = {"chat_id": user_id, "text": pending[0]}
+                    if silent_now:
+                        send_kwargs["disable_notification"] = True
+                    await bot.send_message(**send_kwargs)
+                    pending.pop(0)
+                    async with session_factory() as session:
+                        state = await session.get(PersonalSyncStateModel, user_id)
+                        if state is not None:
+                            state.pending_messages_json = json.dumps(pending)
+                            await session.commit()
+                    result["sent"] += 1
             async with session_factory() as session:
                 state = await session.get(PersonalSyncStateModel, user_id)
                 if state is not None:

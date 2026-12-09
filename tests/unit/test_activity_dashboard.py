@@ -214,3 +214,107 @@ async def test_dashboard_logs_requires_token_filters_and_redacts(tmp_path, sampl
             assert err_resp.json()["entries"][0]["level"] == "ERROR"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_notify_expired_targets_expired_accounts_with_refresh_button(
+    tmp_path, sample_settings, monkeypatch
+):
+    from app.storage.models import MoodleDeviceModel
+
+    settings = sample_settings.model_copy(
+        update={
+            "database_url": f"sqlite+aiosqlite:///{(tmp_path / 'dashboard_notify.db').as_posix()}",
+            "moodle_device_api_url": "https://bot.example.edu",
+            "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+            "dashboard_token": SecretStr("private-test-dashboard-token"),
+        }
+    )
+
+    delivered: list[dict] = []
+
+    async def fake_send(_settings, telegram_user_id, text, reply_markup=None):
+        delivered.append(
+            {
+                "telegram_user_id": telegram_user_id,
+                "text": text,
+                "reply_markup": reply_markup,
+            }
+        )
+        return telegram_user_id != 503
+
+    monkeypatch.setattr("app.moodle_device_api.send_telegram_bot_message", fake_send)
+
+    api = device_api.create_app(settings)
+    engine, factory = create_engine_and_session_factory(settings.database_url)
+    try:
+        async with api.router.lifespan_context(api), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api), base_url="https://bot.example.edu"
+        ) as client:
+            async with factory.begin() as session:
+                session.add_all(
+                    [
+                        MoodleUserAccountModel(
+                            telegram_user_id=501,
+                            encrypted_cookie="c1",
+                            expired_notified=True,
+                        ),
+                        MoodleUserAccountModel(
+                            telegram_user_id=502,
+                            encrypted_cookie="c2",
+                            expired_notified=False,
+                        ),
+                        MoodleUserAccountModel(
+                            telegram_user_id=503,
+                            encrypted_cookie="c3",
+                            expired_notified=True,
+                        ),
+                        MoodleUserAccountModel(
+                            telegram_user_id=settings.telegram_chat_id,
+                            encrypted_cookie="owner",
+                            expired_notified=True,
+                        ),
+                        MoodleDeviceModel(
+                            telegram_user_id=501,
+                            device_hash="devhash",
+                            moodle_user_id=17565,
+                        ),
+                    ]
+                )
+
+            assert (await client.post("/admin/api/notify-expired", json={})).status_code == 401
+            headers = {"Authorization": "Bearer private-test-dashboard-token"}
+
+            single = await client.post(
+                "/admin/api/notify-expired",
+                headers=headers,
+                json={"telegram_user_id": 501},
+            )
+            assert single.status_code == 200
+            assert single.json() == {"targeted": 1, "sent": 1, "failed": 0}
+            assert len(delivered) == 1
+            assert delivered[0]["telegram_user_id"] == 501
+            cb_datas = [
+                btn.callback_data
+                for row in delivered[0]["reply_markup"].inline_keyboard
+                for btn in row
+                if btn.callback_data
+            ]
+            assert "session:refresh" in cb_datas
+
+            delivered.clear()
+            all_resp = await client.post("/admin/api/notify-expired", headers=headers, json={})
+            assert all_resp.status_code == 200
+            assert all_resp.json() == {"targeted": 2, "sent": 1, "failed": 1}
+            assert {item["telegram_user_id"] for item in delivered} == {501, 503}
+
+            # Non-expired or unknown user targets 0
+            none_resp = await client.post(
+                "/admin/api/notify-expired",
+                headers=headers,
+                json={"telegram_user_id": 502},
+            )
+            assert none_resp.status_code == 200
+            assert none_resp.json() == {"targeted": 0, "sent": 0, "failed": 0}
+    finally:
+        await engine.dispose()

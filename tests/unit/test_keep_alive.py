@@ -8,7 +8,7 @@ import pytest
 
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
-from app.core.keep_alive import keep_alive_all_student_sessions
+from app.core.keep_alive import build_session_expired_prompt, keep_alive_all_student_sessions
 from app.core.user_sessions import load_user_cookie, save_user_cookie
 
 
@@ -119,6 +119,11 @@ async def test_keep_alive_expired_session(settings: Settings) -> None:
         assert stats["expired"] == 1
         mock_bot.send_message.assert_called_once()
         assert mock_bot.send_message.call_args.kwargs["chat_id"] == tg_id
+        markup = mock_bot.send_message.call_args.kwargs["reply_markup"]
+        callback_datas = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+        urls = [btn.url for row in markup.inline_keyboard for btn in row]
+        assert "session:refresh" in callback_datas
+        assert "https://lms.astanait.edu.kz/my/" in urls
 
         # Second run should not duplicate the alert
         stats2 = await keep_alive_all_student_sessions(settings, session_factory, mock_bot)
@@ -170,3 +175,33 @@ async def test_keep_alive_expired_flag_persists_across_restarts_and_resets_on_re
         await keep_alive_all_student_sessions(restart_settings, factory2, mock_bot)
     assert mock_bot.send_message.call_count == 2
     await engine2.dispose()
+
+
+def test_build_session_expired_prompt_buttons_by_device_state() -> None:
+    _, manual_no_api = build_session_expired_prompt(
+        "https://lms.astanait.edu.kz/",
+        has_paired_device=False,
+        device_api_enabled=False,
+    )
+    assert [btn.callback_data for row in manual_no_api.inline_keyboard for btn in row if btn.callback_data] == [
+        "session:refresh"
+    ]
+
+    _, manual_with_api = build_session_expired_prompt(
+        "https://lms.astanait.edu.kz/",
+        has_paired_device=False,
+        device_api_enabled=True,
+    )
+    assert [btn.callback_data for row in manual_with_api.inline_keyboard for btn in row if btn.callback_data] == [
+        "session:refresh",
+        "session:pair_code",
+    ]
+
+    _, paired = build_session_expired_prompt(
+        "https://lms.astanait.edu.kz/",
+        has_paired_device=True,
+        device_api_enabled=True,
+    )
+    assert [btn.callback_data for row in paired.inline_keyboard for btn in row if btn.callback_data] == [
+        "session:refresh"
+    ]

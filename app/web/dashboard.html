@@ -87,8 +87,14 @@
               <h2 id="expired-title">Пользователи с истёкшей сессией</h2>
               <span id="expired-count" class="count-pill count-pill-warn">0</span>
             </div>
-            <button id="toggle-expired-button" class="ghost-button" type="button" aria-expanded="true">Свернуть</button>
+            <div class="expired-actions">
+              <button id="notify-all-expired-button" class="secondary-button compact-button" type="button">
+                Напомнить всем
+              </button>
+              <button id="toggle-expired-button" class="ghost-button" type="button" aria-expanded="true">Свернуть</button>
+            </div>
           </div>
+          <p id="expired-feedback" class="expired-feedback" role="status" aria-live="polite" hidden></p>
           <div id="expired-list" class="expired-list"></div>
         </section>
 

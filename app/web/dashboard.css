@@ -376,6 +376,39 @@ h1 {
   font-weight: 650;
 }
 
+.expired-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.compact-button {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.compact-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.expired-feedback {
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--signal-tint);
+  color: var(--signal);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.expired-feedback[data-state="error"] {
+  background: var(--err-tint);
+  color: var(--err);
+}
+
 .count-pill-warn {
   border-color: color-mix(in srgb, var(--warn) 35%, var(--line));
   background: var(--warn-tint);
@@ -389,12 +422,16 @@ h1 {
 
 .expired-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1.4fr) minmax(150px, 1fr) 120px minmax(170px, 1fr);
+  grid-template-columns: minmax(170px, 1.4fr) minmax(140px, 1fr) 110px minmax(150px, 1fr) auto;
   align-items: center;
   gap: 10px 14px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
   font-size: 13px;
+}
+
+.expired-row-action {
+  justify-self: end;
 }
 
 .expired-row:last-child {
@@ -720,6 +757,10 @@ h1 {
     grid-template-columns: 1fr;
     gap: 6px;
     padding: 12px;
+  }
+
+  .expired-row-action {
+    justify-self: start;
   }
 }
 

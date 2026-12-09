@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from html import escape
 from typing import Sequence
 
+from app.core.user_preferences import normalize_language
 from app.lms.base import GradeDTO
 from app.storage.models import GradeModel
 
@@ -250,21 +251,39 @@ def analyze_course_scholarship(
     course_id: int,
     course_name: str,
     grades: Sequence[GradeDTO | GradeModel],
+    lang: str = "ru",
 ) -> CourseScholarshipAnalysis:
     """Analyze scholarship requirement for a single course."""
+    norm = normalize_language(lang)
     midterm, endterm, final_exam, total = extract_course_registers(grades)
 
     # Check if course already completed
     if total is not None and total > 0 and final_exam is not None and final_exam > 0:
         outcome = classify_final_exam_outcome(final_exam)
         if outcome == "летник":
-            status = f"<b>Летник</b> · финал {final_exam:.1f} · итог {total:.1f}"
+            status = {
+                "kk": f"<b>Жазғы семестр</b> · финал {final_exam:.1f} · қорытынды {total:.1f}",
+                "ru": f"<b>Летник</b> · финал {final_exam:.1f} · итог {total:.1f}",
+                "en": f"<b>Summer retake</b> · final {final_exam:.1f} · total {total:.1f}",
+            }[norm]
         elif outcome == "пересдача":
-            status = f"<b>Пересдача</b> · финал {final_exam:.1f} · итог {total:.1f}"
+            status = {
+                "kk": f"<b>Қайта тапсыру</b> · финал {final_exam:.1f} · қорытынды {total:.1f}",
+                "ru": f"<b>Пересдача</b> · финал {final_exam:.1f} · итог {total:.1f}",
+                "en": f"<b>Retake</b> · final {final_exam:.1f} · total {total:.1f}",
+            }[norm]
         elif total >= 70.0:
-            status = f"<b>Сдан</b> · итог {total:.2f} · финал {final_exam:.2f}"
+            status = {
+                "kk": f"<b>Тапсырылды</b> · қорытынды {total:.2f} · финал {final_exam:.2f}",
+                "ru": f"<b>Сдан</b> · итог {total:.2f} · финал {final_exam:.2f}",
+                "en": f"<b>Passed</b> · total {total:.2f} · final {final_exam:.2f}",
+            }[norm]
         else:
-            status = f"<b>Итог ниже 70</b> · итог {total:.2f} · финал {final_exam:.2f}"
+            status = {
+                "kk": f"<b>Қорытынды 70-тен төмен</b> · қорытынды {total:.2f} · финал {final_exam:.2f}",
+                "ru": f"<b>Итог ниже 70</b> · итог {total:.2f} · финал {final_exam:.2f}",
+                "en": f"<b>Total below 70</b> · total {total:.2f} · final {final_exam:.2f}",
+            }[norm]
 
         return CourseScholarshipAnalysis(
             course_id=course_id,
@@ -284,10 +303,12 @@ def analyze_course_scholarship(
     if midterm is not None and midterm > 0 and endterm is not None and endterm > 0:
         admission = check_admission(midterm, endterm)
         if not admission.admitted:
-            status = (
-                "<b>⚠ Не допущен к экзамену — летник</b> · "
-                + escape("; ".join(admission.problems))
-            )
+            prefix = {
+                "kk": "<b>Емтиханға рұқсат жоқ — жазғы семестр</b> · ",
+                "ru": "<b>⚠ Не допущен к экзамену — летник</b> · ",
+                "en": "<b>Not admitted to exam — summer retake</b> · ",
+            }[norm]
+            status = prefix + escape("; ".join(admission.problems))
             return CourseScholarshipAnalysis(
                 course_id=course_id,
                 course_name=course_name,
@@ -302,13 +323,23 @@ def analyze_course_scholarship(
         result = analyze_scholarship(midterm, endterm)
         req = result.required_final_70
         if req <= 50.0:
-            status = f"<b>На финале нужно от 50</b> (расчёт: {req:.1f})"
-        elif req <= 80.0:
-            status = f"<b>На финале нужно от {math.ceil(req)}</b> (расчёт: {req:.2f})"
+            status = {
+                "kk": f"<b>Финалда кемінде 50 қажет</b> (есеп: {req:.1f})",
+                "ru": f"<b>На финале нужно от 50</b> (расчёт: {req:.1f})",
+                "en": f"<b>Need at least 50 on final</b> (exact: {req:.1f})",
+            }[norm]
         elif req <= 100.0:
-            status = f"<b>На финале нужно от {math.ceil(req)}</b> (расчёт: {req:.2f})"
+            status = {
+                "kk": f"<b>Финалда кемінде {math.ceil(req)} қажет</b> (есеп: {req:.2f})",
+                "ru": f"<b>На финале нужно от {math.ceil(req)}</b> (расчёт: {req:.2f})",
+                "en": f"<b>Need at least {math.ceil(req)} on final</b> (exact: {req:.2f})",
+            }[norm]
         else:
-            status = "<b>Стипендия недостижима</b> · для сдачи финала нужно от 50"
+            status = {
+                "kk": "<b>Шәкіртақыға жету мүмкін емес</b> · өту үшін финалдан кемінде 50 қажет",
+                "ru": "<b>Стипендия недостижима</b> · для сдачи финала нужно от 50",
+                "en": "<b>Scholarship unreachable</b> · need at least 50 on final to pass",
+            }[norm]
 
         return CourseScholarshipAnalysis(
             course_id=course_id,
@@ -323,7 +354,11 @@ def analyze_course_scholarship(
         )
 
     if midterm is not None and midterm > 0:
-        status = "<i>Ожидается Endterm</i>"
+        status = {
+            "kk": "<i>Endterm күтілуде</i>",
+            "ru": "<i>Ожидается Endterm</i>",
+            "en": "<i>Waiting for Endterm</i>",
+        }[norm]
         return CourseScholarshipAnalysis(
             course_id=course_id,
             course_name=course_name,
@@ -345,13 +380,64 @@ def analyze_course_scholarship(
         current_total=total,
         has_full_term=False,
         result=None,
-        status_text="<i>Баллы ещё не выставлены</i>",
+        status_text={
+            "kk": "<i>Баллдар әлі қойылмаған</i>",
+            "ru": "<i>Баллы ещё не выставлены</i>",
+            "en": "<i>No scores posted yet</i>",
+        }[norm],
     )
 
 
-def format_manual_scholarship(res: ManualScholarshipResult) -> str:
+def format_manual_scholarship(res: ManualScholarshipResult, lang: str = "ru") -> str:
     """Show the decision first, followed by a short, checkable calculation."""
+    norm = normalize_language(lang)
     required = res.required_final_70
+    if norm == "kk":
+        lines = ["<b>Шәкіртақы · қолмен есептеу</b>"]
+        if required <= 50:
+            lines.append("<b>Мақсат: финалда кемінде 50 балл.</b>")
+            lines.append("Бұл финалды тапсыруға және қорытынды 70 балл алуға жеткілікті.")
+        elif required <= 100:
+            lines.append(f"<b>Мақсат: финалда кемінде {math.ceil(required)} балл.</b>")
+            lines.append(f"Дәл есептік минимум: {required:.2f}.")
+        else:
+            lines.append("<b>Қорытынды 70 баллға жету мүмкін емес.</b>")
+            lines.append(f"Финалдан 100 алсаңыз да қорытынды {res.max_possible_total:.2f} болады.")
+        lines.extend([
+            "",
+            "<b>Сіздің баллдарыңыз</b>",
+            f"Midterm: {res.midterm:.1f} × 30% = {res.midterm_weighted:.2f}",
+            f"Endterm: {res.endterm:.1f} × 30% = {res.endterm_weighted:.2f}",
+            f"Финалға дейін: <b>{res.current_points:.2f} / 60</b>",
+            "",
+            "Финал: 50–100 — тапсырылды · 25–49 — қайта тапсыру · 0–24 — жазғы семестр.",
+            "Қорытынды = Midterm × 30% + Endterm × 30% + Final × 40%.",
+        ])
+        return "\n".join(lines)
+
+    if norm == "en":
+        lines = ["<b>Scholarship · manual calculation</b>"]
+        if required <= 50:
+            lines.append("<b>Target: at least 50 on the final.</b>")
+            lines.append("This is enough both to pass the final and reach 70 total.")
+        elif required <= 100:
+            lines.append(f"<b>Target: at least {math.ceil(required)} on the final.</b>")
+            lines.append(f"Exact calculated minimum: {required:.2f}.")
+        else:
+            lines.append("<b>Total 70 is unreachable.</b>")
+            lines.append(f"Even with 100 on the final, the total would be {res.max_possible_total:.2f}.")
+        lines.extend([
+            "",
+            "<b>Your scores</b>",
+            f"Midterm: {res.midterm:.1f} × 30% = {res.midterm_weighted:.2f}",
+            f"Endterm: {res.endterm:.1f} × 30% = {res.endterm_weighted:.2f}",
+            f"Before final: <b>{res.current_points:.2f} / 60</b>",
+            "",
+            "Final: 50–100 — pass · 25–49 — retake · 0–24 — summer retake.",
+            "Total = Midterm × 30% + Endterm × 30% + Final × 40%.",
+        ])
+        return "\n".join(lines)
+
     lines = ["<b>Стипендия · ручной расчёт</b>"]
     if required <= 50:
         lines.append("<b>Цель: от 50 баллов на финале.</b>")
@@ -375,22 +461,84 @@ def format_manual_scholarship(res: ManualScholarshipResult) -> str:
     ])
     return "\n".join(lines)
 
+
 def format_courses_scholarship_summary(
     analyses: list[CourseScholarshipAnalysis],
+    lang: str = "ru",
 ) -> str:
     """Format full summary of scholarship chances across all enrolled courses."""
+    norm = normalize_language(lang)
     if not analyses:
-        return (
-            "<b>Стипендия по предметам</b>\n\n"
-            "Пока нет курсов с оценками для расчёта. Проверьте Moodle или введите баллы вручную:\n"
-            "<code>/scholarship [midterm] [endterm]</code>"
-        )
+        return {
+            "kk": (
+                "<b>Пәндер бойынша шәкіртақы</b>\n\n"
+                "Есептеу үшін бағалары бар курстар әзірге жоқ. Moodle-ді тексеріңіз немесе баллдарды қолмен енгізіңіз:\n"
+                "<code>/scholarship [midterm] [endterm]</code>"
+            ),
+            "ru": (
+                "<b>Стипендия по предметам</b>\n\n"
+                "Пока нет курсов с оценками для расчёта. Проверьте Moodle или введите баллы вручную:\n"
+                "<code>/scholarship [midterm] [endterm]</code>"
+            ),
+            "en": (
+                "<b>Scholarship by course</b>\n\n"
+                "No courses with scores yet. Check Moodle or enter scores manually:\n"
+                "<code>/scholarship [midterm] [endterm]</code>"
+            ),
+        }[norm]
 
-    lines = [
-        "<b>Стипендия по предметам</b>",
-        "Для стипендии итог по каждому предмету должен быть не ниже <b>70</b>.",
-        "Итог = Midterm × 30% + Endterm × 30% + Final × 40%.",
-    ]
+    labels = {
+        "kk": (
+            "<b>Пәндер бойынша шәкіртақы</b>",
+            "Шәкіртақы үшін әр пәннен қорытынды балл кемінде <b>70</b> болуы керек.",
+            "Қорытынды = Midterm × 30% + Endterm × 30% + Final × 40%.",
+            "\n<b>Емтиханға жіберілмеген</b>",
+            "\n<b>Финал алдындағы есеп</b>",
+            "Финалға дейін жиналды: <b>{pts:.1f} / 60</b>",
+            "Финал: <b>кемінде 50</b> — бұл өту минимумы және қорытынды 70 үшін жеткілікті.",
+            "Қорытынды 70 алу үшін финалдан <b>кемінде {req}</b> жинау керек. Есептік минимум: {exact:.2f}.",
+            "Шәкіртақыға жету мүмкін емес: финалдан 100 алсаңыз да қорытынды <b>{max_t:.1f}</b> болады. Пәнді тапсыру үшін финалдан кемінде 50 қажет.",
+            "\n<b>Финал бағасы қойылған</b>",
+            "\n<b>Бағалар күтілуде</b>",
+            "\n<b>Финал шегі:</b> 50–100 — тапсырылды · 25–49 — қайта тапсыру · 0–24 — жазғы семестр.",
+            "Қолмен есептеу: <code>/scholarship 75 80</code> (Midterm Endterm).",
+            "Шәкіртақы <b>әр</b> пәннен қорытынды балл 70-тен кем болмаса сақталады.",
+        ),
+        "ru": (
+            "<b>Стипендия по предметам</b>",
+            "Для стипендии итог по каждому предмету должен быть не ниже <b>70</b>.",
+            "Итог = Midterm × 30% + Endterm × 30% + Final × 40%.",
+            "\n<b>Не допущены к экзамену</b>",
+            "\n<b>Расчёт перед финалом</b>",
+            "Набрано до финала: <b>{pts:.1f} / 60</b>",
+            "Финал: <b>не ниже 50</b> — это минимум для сдачи и этого достаточно для итоговых 70.",
+            "Чтобы получить итог 70, набери на финале <b>не меньше {req}</b>. Расчётный минимум: {exact:.2f}.",
+            "Стипендия недостижима: даже со 100 за финал итог будет <b>{max_t:.1f}</b>. Для сдачи предмета нужно не ниже 50 за финал.",
+            "\n<b>Финал уже выставлен</b>",
+            "\n<b>Ожидаются оценки</b>",
+            "\n<b>Порог финала:</b> 50–100 — сдан · 25–49 — пересдача · 0–24 — летник.",
+            "Ручной расчёт: <code>/scholarship 75 80</code> (Midterm Endterm).",
+            "Стипендия сохраняется, если итог по <b>каждому</b> предмету не ниже 70.",
+        ),
+        "en": (
+            "<b>Scholarship by course</b>",
+            "To keep the scholarship, every course total must be at least <b>70</b>.",
+            "Total = Midterm × 30% + Endterm × 30% + Final × 40%.",
+            "\n<b>Not admitted to exam</b>",
+            "\n<b>Pre-final calculation</b>",
+            "Earned before final: <b>{pts:.1f} / 60</b>",
+            "Final: <b>at least 50</b> — this is the passing minimum and reaches 70 total.",
+            "To reach 70 total, you need <b>at least {req}</b> on the final. Exact minimum: {exact:.2f}.",
+            "Scholarship unreachable: even with 100 on the final, total is <b>{max_t:.1f}</b>. You still need at least 50 to pass.",
+            "\n<b>Final already graded</b>",
+            "\n<b>Awaiting scores</b>",
+            "\n<b>Final thresholds:</b> 50–100 — pass · 25–49 — retake · 0–24 — summer retake.",
+            "Manual calculation: <code>/scholarship 75 80</code> (Midterm Endterm).",
+            "Scholarship requires total >= 70 in <b>every</b> course.",
+        ),
+    }[norm]
+
+    lines = [labels[0], labels[1], labels[2]]
 
     completed_courses = [
         a for a in analyses
@@ -407,13 +555,13 @@ def format_courses_scholarship_summary(
     in_progress = [a for a in analyses if not a.has_full_term]
 
     if blocked_courses:
-        lines.append("\n<b>Не допущены к экзамену</b>")
+        lines.append(labels[3])
         for a in blocked_courses:
             c_name = escape(a.course_name.split("|")[0].strip())
             lines.append(f"• <b>{c_name}</b> — {a.status_text}")
 
     if calculated_courses:
-        lines.append("\n<b>Расчёт перед финалом</b>")
+        lines.append(labels[4])
         for idx, a in enumerate(calculated_courses, start=1):
             res = a.result
             assert res is not None
@@ -422,31 +570,23 @@ def format_courses_scholarship_summary(
             lines.append(
                 f"Midterm <b>{a.midterm:.1f}</b> · Endterm <b>{a.endterm:.1f}</b>"
             )
-            lines.append(f"Набрано до финала: <b>{res.current_points:.1f} / 60</b>")
+            lines.append(labels[5].format(pts=res.current_points))
             req = res.required_final_70
             if req <= 50.0:
-                lines.append(
-                    "Финал: <b>не ниже 50</b> — это минимум для сдачи и этого достаточно для итоговых 70."
-                )
+                lines.append(labels[6])
             elif req <= 100.0:
-                lines.append(
-                    f"Чтобы получить итог 70, набери на финале <b>не меньше {math.ceil(req)}</b>. "
-                    f"Расчётный минимум: {req:.2f}."
-                )
+                lines.append(labels[7].format(req=math.ceil(req), exact=req))
             else:
-                lines.append(
-                    f"Стипендия недостижима: даже со 100 за финал итог будет "
-                    f"<b>{res.max_possible_total:.1f}</b>. Для сдачи предмета нужно не ниже 50 за финал."
-                )
+                lines.append(labels[8].format(max_t=res.max_possible_total))
 
     if completed_courses:
-        lines.append("\n<b>Финал уже выставлен</b>")
+        lines.append(labels[9])
         for a in completed_courses:
             c_name = escape(a.course_name.split("|")[0].strip())
             lines.append(f"• <b>{c_name}</b> — {a.status_text}")
 
     if in_progress:
-        lines.append("\n<b>Ожидаются оценки</b>")
+        lines.append(labels[10])
         for a in in_progress:
             c_name = escape(a.course_name.split("|")[0].strip())
             if a.midterm is not None:
@@ -456,12 +596,5 @@ def format_courses_scholarship_summary(
             else:
                 lines.append(f"• <b>{c_name}</b>: {a.status_text}")
 
-    lines.extend(
-        [
-            "\n<b>Порог финала:</b> 50–100 — сдан · 25–49 — пересдача · 0–24 — летник.",
-            "Ручной расчёт: <code>/scholarship 75 80</code> (Midterm Endterm).",
-            "Стипендия сохраняется, если итог по <b>каждому</b> предмету не ниже 70.",
-        ]
-    )
-
+    lines.extend([labels[11], labels[12], labels[13]])
     return "\n".join(lines)

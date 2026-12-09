@@ -13,8 +13,9 @@ from time import monotonic
 from typing import Annotated, Literal
 
 import httpx
+from aiogram.types import InlineKeyboardMarkup
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -23,8 +24,15 @@ from sqlalchemy import func, select, update
 
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
+from app.core.i18n import t
+from app.core.keep_alive import build_session_expired_prompt
 from app.core.logging import attach_file_log_handler, read_service_logs
 from app.core.moodle_devices import device_digest
+from app.core.user_preferences import (
+    default_preferences,
+    load_preferences_map,
+    load_user_preferences,
+)
 from app.core.user_sessions import encrypt_cookie, is_valid_cookie_format
 from app.lms.moodle_web import extract_sesskey, get_moodle_session_cookie, is_login_page
 from app.storage.models import (
@@ -73,6 +81,10 @@ class _SlidingWindowLimiter:
 
 class SessionUpdate(BaseModel):
     cookie: Annotated[SecretStr, Field(min_length=1, max_length=512)]
+
+
+class NotifyExpiredRequest(BaseModel):
+    telegram_user_id: int | None = None
 
 
 async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, str]:
@@ -167,6 +179,46 @@ async def delete_pairing_message(settings: Settings, telegram_user_id: int, mess
     except httpx.HTTPError:
         # Pairing has already succeeded; a Telegram outage must not undo it.
         return
+
+
+async def send_telegram_bot_message(
+    settings: Settings,
+    telegram_user_id: int,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> bool:
+    """Best-effort Telegram Bot API sendMessage with optional inline keyboard."""
+    token = settings.telegram_bot_token.get_secret_value()
+    payload: dict[str, object] = {
+        "chat_id": telegram_user_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "link_preview_options": {"is_disabled": True},
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = reply_markup.model_dump(exclude_none=True)
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json=payload,
+            )
+        if not resp.is_success:
+            logger.warning(
+                "Telegram sendMessage rejected for user %s (HTTP %d)",
+                telegram_user_id,
+                resp.status_code,
+            )
+            return False
+        data = resp.json()
+        return bool(data.get("ok", True))
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning(
+            "Telegram sendMessage failed for user %s: %s",
+            telegram_user_id,
+            type(exc).__name__,
+        )
+        return False
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -367,6 +419,73 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-store"},
         )
 
+    @api.post("/admin/api/notify-expired", include_in_schema=False)
+    async def dashboard_notify_expired(
+        payload: Annotated[NotifyExpiredRequest | None, Body()] = None,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        stmt = (
+            select(MoodleUserAccountModel, MoodleDeviceModel.device_hash)
+            .outerjoin(
+                MoodleDeviceModel,
+                MoodleDeviceModel.telegram_user_id
+                == MoodleUserAccountModel.telegram_user_id,
+            )
+            .where(
+                MoodleUserAccountModel.expired_notified.is_(True),
+                MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id,
+            )
+        )
+        if payload is not None and payload.telegram_user_id is not None:
+            stmt = stmt.where(
+                MoodleUserAccountModel.telegram_user_id == payload.telegram_user_id
+            )
+        async with factory() as session:
+            rows = (await session.execute(stmt)).all()
+
+        prefs_map = await load_preferences_map(
+            settings, factory, [account.telegram_user_id for account, _ in rows]
+        )
+        fallback_prefs = default_preferences(settings)
+        sent = 0
+        failed = 0
+        for account, device_hash in rows:
+            user_prefs = prefs_map.get(account.telegram_user_id, fallback_prefs)
+            text, markup = build_session_expired_prompt(
+                settings.moodle_base_url,
+                has_paired_device=bool(device_hash),
+                device_api_enabled=bool(settings.moodle_device_api_url),
+                lang=user_prefs.language,
+            )
+            delivered = await send_telegram_bot_message(
+                settings,
+                account.telegram_user_id,
+                text,
+                reply_markup=markup,
+            )
+            if delivered:
+                sent += 1
+            else:
+                failed += 1
+            if len(rows) > 1:
+                await asyncio.sleep(0.05)
+
+        logger.info(
+            "Dashboard expired-session reminder sent (targeted=%d, sent=%d, failed=%d)",
+            len(rows),
+            sent,
+            failed,
+        )
+        return JSONResponse(
+            {
+                "targeted": len(rows),
+                "sent": sent,
+                "failed": failed,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def persist(payload: SessionUpdate, authorization: str, pairing: bool) -> str | None:
         match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", authorization)
         if not match:
@@ -399,6 +518,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         token = token_urlsafe(32) if pairing else None
         pairing_message_id = device.pairing_message_id
+        session_was_expired = False
         async with factory.begin() as session:
             stmt = update(MoodleDeviceModel).where(key == digest)
             if token is not None:
@@ -411,7 +531,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 stmt = stmt.values(device_hash=digest)
             if (await session.execute(stmt)).rowcount != 1:
                 raise HTTPException(401, "Device authorization changed")
-            account = await session.get(MoodleUserAccountModel, device.telegram_user_id)
+            account = await session.get(
+                MoodleUserAccountModel,
+                device.telegram_user_id,
+                with_for_update=True,
+            )
             encrypted = encrypt_cookie(settings, cookie)
             if account is None:
                 session.add(MoodleUserAccountModel(
@@ -420,6 +544,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     expired_notified=False,
                 ))
             else:
+                session_was_expired = bool(account.expired_notified)
                 account.encrypted_cookie = encrypted
                 account.expired_notified = False
                 if pairing and device.moodle_user_id is None:
@@ -428,6 +553,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await session.delete(state)
         if pairing and pairing_message_id is not None:
             await delete_pairing_message(settings, device.telegram_user_id, pairing_message_id)
+        if not pairing and session_was_expired:
+            user_prefs = await load_user_preferences(
+                settings, factory, device.telegram_user_id
+            )
+            await send_telegram_bot_message(
+                settings,
+                device.telegram_user_id,
+                t("session_restored_auto", user_prefs.language),
+            )
         logger.info(
             "Device %s succeeded (moodle_user_id=%s)",
             "pairing" if pairing else "session refresh",

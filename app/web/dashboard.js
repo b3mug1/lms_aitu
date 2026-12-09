@@ -21,6 +21,8 @@ const syncErrorText = document.querySelector("#sync-error-text");
 const expiredPanel = document.querySelector("#expired-panel");
 const expiredCount = document.querySelector("#expired-count");
 const expiredList = document.querySelector("#expired-list");
+const expiredFeedback = document.querySelector("#expired-feedback");
+const notifyAllExpiredButton = document.querySelector("#notify-all-expired-button");
 const toggleExpiredButton = document.querySelector("#toggle-expired-button");
 const logsList = document.querySelector("#logs-list");
 const logsEmpty = document.querySelector("#logs-empty");
@@ -41,6 +43,7 @@ let selectedLevel = "ALL";
 let searchQuery = "";
 let cachedEntries = [];
 let expiredCollapsed = false;
+const notifiedExpiredUsers = new Set();
 
 function formatTimeShort(iso) {
   if (!iso) return "—";
@@ -80,11 +83,112 @@ function setBadge(state, label) {
   statusLabel.textContent = label;
 }
 
+function setExpiredFeedback(message = "", isError = false) {
+  if (!message) {
+    expiredFeedback.hidden = true;
+    expiredFeedback.textContent = "";
+    delete expiredFeedback.dataset.state;
+    return;
+  }
+  expiredFeedback.textContent = message;
+  expiredFeedback.hidden = false;
+  if (isError) {
+    expiredFeedback.dataset.state = "error";
+  } else {
+    delete expiredFeedback.dataset.state;
+  }
+}
+
+async function notifyExpiredUsers(telegramUserId = null, triggerButton = null) {
+  if (triggerButton) {
+    triggerButton.disabled = true;
+    triggerButton.textContent = "Отправка…";
+  }
+  if (telegramUserId === null) {
+    notifyAllExpiredButton.disabled = true;
+    notifyAllExpiredButton.textContent = "Отправка…";
+  }
+  try {
+    const result = await authorizedFetch("/admin/api/notify-expired", token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(telegramUserId === null ? {} : { telegram_user_id: telegramUserId }),
+    });
+    const targeted = Number(result.targeted || 0);
+    const sent = Number(result.sent || 0);
+    const failed = Number(result.failed || 0);
+
+    if (telegramUserId !== null) {
+      if (sent > 0) {
+        notifiedExpiredUsers.add(telegramUserId);
+        if (triggerButton) {
+          triggerButton.textContent = "Отправлено";
+        }
+        setExpiredFeedback(`Уведомление отправлено пользователю TG ${telegramUserId}.`);
+      } else if (targeted === 0) {
+        setExpiredFeedback(`Пользователь TG ${telegramUserId} уже обновил сессию или не найден.`);
+        if (triggerButton) {
+          triggerButton.textContent = "Напомнить";
+          triggerButton.disabled = false;
+        }
+      } else {
+        setExpiredFeedback(`Не удалось отправить уведомление пользователю TG ${telegramUserId}.`, true);
+        if (triggerButton) {
+          triggerButton.textContent = "Повторить";
+          triggerButton.disabled = false;
+        }
+      }
+      return;
+    }
+
+    if (targeted === 0) {
+      setExpiredFeedback("Нет пользователей с истёкшей сессией для отправки.");
+    } else if (failed === 0) {
+      setExpiredFeedback(`Отправлено уведомлений: ${sent} из ${targeted}.`);
+    } else {
+      setExpiredFeedback(`Отправлено: ${sent} из ${targeted} (ошибок доставки: ${failed}).`, true);
+    }
+    if (sent > 0) {
+      for (const btn of expiredList.querySelectorAll(".expired-row-action")) {
+        const uid = Number(btn.dataset.userId || 0);
+        if (uid) {
+          notifiedExpiredUsers.add(uid);
+          btn.textContent = "Отправлено";
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Ключ не подошёл")) {
+      showLogin(error.message);
+      return;
+    }
+    setExpiredFeedback(
+      error instanceof Error ? error.message : "Не удалось отправить уведомление.",
+      true,
+    );
+    if (triggerButton) {
+      triggerButton.textContent = "Напомнить";
+      triggerButton.disabled = false;
+    }
+  } finally {
+    notifyAllExpiredButton.disabled = false;
+    notifyAllExpiredButton.textContent = "Напомнить всем";
+  }
+}
+
 function renderExpiredUsers(users) {
   if (!Array.isArray(users) || users.length === 0) {
     expiredPanel.hidden = true;
     expiredList.replaceChildren();
+    setExpiredFeedback("");
+    notifiedExpiredUsers.clear();
     return;
+  }
+  const activeExpiredIds = new Set(users.map((u) => Number(u.telegram_user_id)));
+  for (const uid of Array.from(notifiedExpiredUsers)) {
+    if (!activeExpiredIds.has(uid)) {
+      notifiedExpiredUsers.delete(uid);
+    }
   }
   expiredPanel.hidden = false;
   expiredCount.textContent = String(users.length);
@@ -128,7 +232,17 @@ function renderExpiredUsers(users) {
     timesEl.textContent = `проверка: ${checked}`;
     timesEl.title = `Обновление cookie: ${updated}`;
 
-    row.append(userEl, idsEl, sourceEl, timesEl);
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+    actionBtn.className = "secondary-button compact-button expired-row-action";
+    actionBtn.dataset.userId = String(user.telegram_user_id);
+    const alreadyNotified = notifiedExpiredUsers.has(Number(user.telegram_user_id));
+    actionBtn.textContent = alreadyNotified ? "Отправлено" : "Напомнить";
+    actionBtn.addEventListener("click", () => {
+      void notifyExpiredUsers(Number(user.telegram_user_id), actionBtn);
+    });
+
+    row.append(userEl, idsEl, sourceEl, timesEl, actionBtn);
     fragment.appendChild(row);
   }
   expiredList.replaceChildren(fragment);
@@ -138,6 +252,8 @@ function showLogin(error = "") {
   window.clearInterval(pollTimer);
   token = "";
   sessionStorage.removeItem(TOKEN_KEY);
+  notifiedExpiredUsers.clear();
+  setExpiredFeedback("");
   dashboard.hidden = true;
   logoutButton.hidden = true;
   loginPanel.hidden = false;
@@ -202,9 +318,13 @@ function renderLogs() {
   logsList.appendChild(fragment);
 }
 
-async function authorizedFetch(url, candidateToken = token) {
+async function authorizedFetch(url, candidateToken = token, options = {}) {
   const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${candidateToken}` },
+    ...options,
+    headers: {
+      ...(options.headers || {}),
+      Authorization: `Bearer ${candidateToken}`,
+    },
     cache: "no-store",
   });
   if (response.status === 401) {
@@ -324,6 +444,7 @@ loginForm.addEventListener("submit", (event) => {
 
 refreshButton.addEventListener("click", () => void refreshAll());
 logoutButton.addEventListener("click", () => showLogin());
+notifyAllExpiredButton.addEventListener("click", () => void notifyExpiredUsers());
 toggleExpiredButton.addEventListener("click", () => {
   expiredCollapsed = !expiredCollapsed;
   expiredList.hidden = expiredCollapsed;

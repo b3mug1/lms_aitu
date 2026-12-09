@@ -13,7 +13,8 @@ from app.storage.models import GradeModel
 def is_attendance_grade(grade: GradeDTO) -> bool:
     return grade.module_type == "attendance" or (
         grade.module_type in {"mod", "manual"}
-        and grade.item_name.strip().casefold() in {"attendance", "посещаемость"}
+        and grade.item_name.strip().casefold()
+        in {"attendance", "посещаемость", "қатысу", "сабаққа қатысу"}
     )
 
 
@@ -39,6 +40,10 @@ def diff_attendance(
     notify: bool,
     known_grade_percentages: Mapping[str, float | None] | None = None,
     known_grade_values: Mapping[str, str] | None = None,
+    lang: str = "ru",
+    attendance_mode: str = "all",
+    attendance_alert_threshold: int = 80,
+    muted_course_ids: set[int] | None = None,
 ) -> tuple[str, list[str]]:
     """Compare Moodle attendance independently of ordinary grade changes."""
     previous = json.loads(previous_json)
@@ -108,7 +113,13 @@ def diff_attendance(
         else:
             percentage_changed = False
 
-        if notify and (first_record or percentage_changed or changed_marks):
+        is_muted = bool(muted_course_ids and grade.course_id in muted_course_ids)
+        if (
+            notify
+            and not is_muted
+            and attendance_mode != "off"
+            and (first_record or percentage_changed or changed_marks)
+        ):
             if changed_keys:
                 session_keys = changed_keys
                 statuses = changed_marks
@@ -118,13 +129,26 @@ def diff_attendance(
             else:
                 session_keys = []
                 statuses = []
-            descriptions = [
-                (sessions or {}).get(key) or (previous_sessions or {}).get(key, "")
-                for key in session_keys
-            ]
-            messages.append(format_attendance_notification(
-                grade, percentage, previous_percentage, statuses, descriptions
-            ))
+            should_emit = True
+            if attendance_mode == "alerts_only":
+                has_absence = any(status.casefold() == "absent" for status in statuses)
+                low_pct = percentage is not None and percentage < attendance_alert_threshold
+                should_emit = has_absence or low_pct
+            if should_emit:
+                descriptions = [
+                    (sessions or {}).get(key) or (previous_sessions or {}).get(key, "")
+                    for key in session_keys
+                ]
+                messages.append(
+                    format_attendance_notification(
+                        grade,
+                        percentage,
+                        previous_percentage,
+                        statuses,
+                        descriptions,
+                        lang=lang,
+                    )
+                )
 
         previous[grade.id] = {"percentage": percentage, "marks": stored_marks, "sessions": stored_sessions}
     return json.dumps(previous, ensure_ascii=False), messages

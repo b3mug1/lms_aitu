@@ -16,7 +16,7 @@ from aiogram.methods import (
     SendMessage,
     TelegramMethod,
 )
-from aiogram.types import Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
@@ -24,10 +24,12 @@ from app.bot.handlers import create_bot_router
 from app.bot.sender import TelegramNotifier
 from app.core.config import Settings
 from app.core.user_sessions import (
+    get_user_account,
     load_user_cookie,
+    save_user_cookie,
     user_account_exists,
 )
-from app.lms.base import AssignmentDTO, CourseDTO, GradeDTO, LMSSnapshot
+from app.lms.base import AssignmentDTO, CourseDTO, GradeDTO, LMSAuthError, LMSSnapshot
 from app.notifications.service import SyncService
 
 
@@ -103,6 +105,24 @@ def _make_group_msg_update(update_id: int, user_id: int, text: str) -> Update:
             chat=Chat(id=-100123456789, type="group", title="Study Group"),
             from_user=User(id=user_id, is_bot=False, first_name=f"User{user_id}"),
             text=text,
+        ),
+    )
+
+
+def _make_private_callback_update(update_id: int, user_id: int, data: str) -> Update:
+    return Update(
+        update_id=update_id,
+        callback_query=CallbackQuery(
+            id=f"cb_{update_id}",
+            from_user=User(id=user_id, is_bot=False, first_name=f"User{user_id}"),
+            chat_instance="inst",
+            data=data,
+            message=Message(
+                message_id=500 + update_id,
+                date=datetime.now(timezone.utc),
+                chat=Chat(id=user_id, type="private"),
+                text="Сессия истекла",
+            ),
         ),
     )
 
@@ -345,5 +365,122 @@ async def test_personal_accounts_isolation_and_workflow(
         assert any("удалена" in txt for _, txt in tg_session.sent_texts)
         assert not await user_account_exists(db_session_factory, user_a_id)
         assert await user_account_exists(db_session_factory, user_b_id)
+
+    await bot.session.close()
+
+
+@pytest.mark.asyncio
+async def test_session_refresh_callback_cookie_paste_and_pair_code(
+    sample_settings: Settings,
+    db_session_factory,
+) -> None:
+    from sqlalchemy import select
+    from app.storage.models import MoodleDeviceModel, MoodleUserAccountModel
+
+    test_key = Fernet.generate_key().decode()
+    settings = sample_settings.model_copy(
+        update={
+            "moodle_cookie_encryption_key": SecretStr(test_key),
+            "moodle_device_api_url": "https://bot.example.edu",
+        }
+    )
+
+    tg_session = RecordingTelegramSession()
+    bot = Bot(
+        token=settings.telegram_bot_token.get_secret_value(),
+        session=tg_session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True),
+    )
+    notifier = TelegramNotifier(bot, settings.telegram_chat_id)
+    sync_service = SyncService(settings, AsyncMock(), db_session_factory, notifier)
+    dp = Dispatcher()
+    dp.include_router(create_bot_router(settings, db_session_factory, sync_service))
+
+    user_id = 333003
+    await save_user_cookie(settings, db_session_factory, user_id, "expired_cookie")
+    async with db_session_factory.begin() as session:
+        acc = await session.get(MoodleUserAccountModel, user_id)
+        assert acc is not None
+        acc.expired_notified = True
+
+    snap = LMSSnapshot(
+        fetched_at=datetime.now(timezone.utc),
+        mode="cookie",
+        user_fullname="Nurlan Student",
+        courses=[CourseDTO(id=10, name="Math", url="https://lms.example.edu/course/10")],
+    )
+
+    async def mock_fetch(self):
+        cookie = self._settings.moodle_session_cookie.get_secret_value()
+        if cookie in ("fresh_cookie_direct", "already_active_cookie"):
+            return snap
+        raise LMSAuthError("Session expired")
+
+    with patch("app.lms.client.AutoMoodleClient.fetch_snapshot", mock_fetch):
+        # 1. Click "Обновить сессию" while cookie is expired -> enters awaiting cookie mode
+        await dp.feed_update(bot, _make_private_callback_update(1, user_id, "session:refresh"))
+        assert any("Отправьте его следующим сообщением" in txt for _, txt in tg_session.sent_texts)
+        refresh_markup = tg_session.sent_markups[-1]
+        cb_datas = [btn.callback_data for row in refresh_markup.inline_keyboard for btn in row]
+        assert "session:pair_code" in cb_datas
+        assert "session:cancel" in cb_datas
+
+        # 2. Invalid format or accidental slash command is NOT deleted and asks again
+        tg_session.sent_texts.clear()
+        tg_session.deleted_message_ids.clear()
+        await dp.feed_update(bot, _make_private_msg_update(2, user_id, "not a cookie"))
+        assert 2 not in tg_session.deleted_message_ids
+        assert any("Некорректный формат" in txt for _, txt in tg_session.sent_texts)
+
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_msg_update(3, user_id, "/unknowncmd"))
+        assert 3 not in tg_session.deleted_message_ids
+        assert any("Ожидается значение cookie" in txt for _, txt in tg_session.sent_texts)
+
+        # 3. Direct cookie paste without /connect deletes message, verifies, saves, and clears expired_notified
+        tg_session.sent_texts.clear()
+        tg_session.deleted_message_ids.clear()
+        await dp.feed_update(bot, _make_private_msg_update(4, user_id, "MoodleSession=fresh_cookie_direct"))
+        assert 4 in tg_session.deleted_message_ids
+        assert any("Сессия Moodle обновлена" in txt for _, txt in tg_session.sent_texts)
+        assert await load_user_cookie(settings, db_session_factory, user_id) == "fresh_cookie_direct"
+        acc_after = await get_user_account(db_session_factory, user_id)
+        assert acc_after is not None and acc_after.expired_notified is False
+
+        # 4. Subsequent normal text no longer acts as cookie paste
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_msg_update(5, user_id, "привет"))
+        assert any("Выберите действие в меню" in txt for _, txt in tg_session.sent_texts)
+
+        # 5. If cookie is already valid (e.g. refreshed by extension), clicking session:refresh confirms & clears flag
+        await save_user_cookie(settings, db_session_factory, user_id, "already_active_cookie")
+        async with db_session_factory.begin() as session:
+            acc = await session.get(MoodleUserAccountModel, user_id)
+            assert acc is not None
+            acc.expired_notified = True
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_callback_update(6, user_id, "session:refresh"))
+        assert any("Сессия Moodle активна" in txt for _, txt in tg_session.sent_texts)
+        acc_active = await get_user_account(db_session_factory, user_id)
+        assert acc_active is not None and acc_active.expired_notified is False
+
+        # 6. Clicking session:pair_code creates pairing code & stores pairing_message_id
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_callback_update(7, user_id, "session:pair_code"))
+        assert any("Код действует 15 минут" in txt for _, txt in tg_session.sent_texts)
+        async with db_session_factory() as session:
+            dev = (await session.execute(select(MoodleDeviceModel).where(MoodleDeviceModel.telegram_user_id == user_id))).scalar_one()
+            assert dev.pairing_hash is not None
+            assert dev.pairing_message_id is not None
+
+        # 7. Cancel button exits awaiting-cookie mode cleanly
+        await save_user_cookie(settings, db_session_factory, user_id, "expired_again")
+        await dp.feed_update(bot, _make_private_callback_update(8, user_id, "session:refresh"))
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_callback_update(9, user_id, "session:cancel"))
+        assert any("Обновление сессии отменено" in txt for _, txt in tg_session.sent_texts)
+        tg_session.sent_texts.clear()
+        await dp.feed_update(bot, _make_private_msg_update(10, user_id, "some_random_token"))
+        assert any("Выберите действие в меню" in txt for _, txt in tg_session.sent_texts)
 
     await bot.session.close()
