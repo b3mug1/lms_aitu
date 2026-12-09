@@ -1,0 +1,66 @@
+name: Deploy to EC2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-ec2
+  cancel-in-progress: false
+
+jobs:
+  verify-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -e ".[dev,device-api]" ruff
+
+      - name: Run Ruff
+        run: ruff check --select E,F,W --ignore E501 app tests
+
+      - name: Run test suite
+        run: python -m pytest -q
+
+      - name: Package release
+        run: tar -czf /tmp/moodle-notifier-release.tar.gz app pyproject.toml README.md .env.example scripts docker-compose.yml Dockerfile
+
+      - name: Deploy and verify services
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER || 'ubuntu' }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          test -n "$EC2_HOST"
+          test -n "$EC2_SSH_KEY"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new /tmp/moodle-notifier-release.tar.gz "$EC2_USER@$EC2_HOST:/tmp/moodle-notifier-release.tar.gz"
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$EC2_USER@$EC2_HOST" 'bash -s' <<'REMOTE'
+            set -euo pipefail
+            TARGET="$HOME/moodle_tg_notifier"
+            STAGE=$(mktemp -d)
+            trap 'rm -rf "$STAGE" /tmp/moodle-notifier-release.tar.gz' EXIT
+            tar -czf "$HOME/.moodle-notifier-rollback-$(date +%Y%m%d-%H%M%S).tar.gz" -C "$TARGET" app pyproject.toml README.md .env.example scripts docker-compose.yml Dockerfile
+            tar -xzf /tmp/moodle-notifier-release.tar.gz -C "$STAGE"
+            cp -a "$STAGE/app" "$TARGET/app.new"
+            rm -rf "$TARGET/app"
+            mv "$TARGET/app.new" "$TARGET/app"
+            cp "$STAGE/pyproject.toml" "$STAGE/README.md" "$STAGE/.env.example" "$STAGE/docker-compose.yml" "$STAGE/Dockerfile" "$TARGET/"
+            mkdir -p "$TARGET/scripts"
+            cp -a "$STAGE/scripts/." "$TARGET/scripts/"
+            sudo systemctl restart moodle-device-api moodle-bot
+            sleep 5
+            test "$(systemctl is-active moodle-bot)" = "active"
+            test "$(systemctl is-active moodle-device-api)" = "active"
+          REMOTE
