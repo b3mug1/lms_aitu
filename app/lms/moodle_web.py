@@ -704,7 +704,14 @@ class MoodleWebClient:
             timeout=settings.request_timeout_seconds,
             verify=settings.ssl_verify,
             follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; MoodleTelegramNotifier/0.1)"},
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            },
         )
         if settings.moodle_session_cookie:
             self.update_session_cookie(settings.moodle_session_cookie.get_secret_value())

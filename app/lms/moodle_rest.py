@@ -73,7 +73,13 @@ class MoodleRestClient:
             timeout=settings.request_timeout_seconds,
             verify=settings.ssl_verify,
             follow_redirects=True,
-            headers={"User-Agent": "MoodleTelegramNotifier/0.1"},
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+            },
         )
 
     @property

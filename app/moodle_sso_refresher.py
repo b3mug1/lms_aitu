@@ -131,6 +131,14 @@ class MoodleSSORefresher:
                 follow_redirects=True,
                 timeout=float(self.settings.request_timeout_seconds),
                 verify=self.settings.ssl_verify,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/131.0.0.0 Safari/537.36"
+                    ),
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                },
             ) as client:
                 resp = await client.get("/my/")
                 if not resp.is_success or is_login_page(resp.text, str(resp.url), self.base_url):
