@@ -632,7 +632,7 @@ async def test_university_map_menu_button_updates_on_start_and_language_switch(
     global_chat_id, global_btn = tg_session.menu_buttons[-1]
     assert global_chat_id is None
     assert isinstance(global_btn, MenuButtonWebApp)
-    assert global_btn.text == "Карта университета"
+    assert global_btn.text == "Карта"
     assert global_btn.web_app.url == map_url
 
     # /start sets per-chat menu button, and changing language updates its label
@@ -641,20 +641,20 @@ async def test_university_map_menu_button_updates_on_start_and_language_switch(
     start_chat_id, start_btn = tg_session.menu_buttons[-1]
     assert start_chat_id == user_id
     assert isinstance(start_btn, MenuButtonWebApp)
-    assert start_btn.text == "Карта университета"
+    assert start_btn.text == "Карта"
 
     await dp.feed_update(bot, _cb_update(2, user_id, "set:lang:kk"))
     kk_chat_id, kk_btn = tg_session.menu_buttons[-1]
     assert kk_chat_id == user_id
     assert isinstance(kk_btn, MenuButtonWebApp)
-    assert kk_btn.text == "Университет картасы"
+    assert kk_btn.text == "Карта"
     assert kk_btn.web_app.url == map_url
 
     await dp.feed_update(bot, _cb_update(3, user_id, "set:lang:en"))
     en_chat_id, en_btn = tg_session.menu_buttons[-1]
     assert en_chat_id == user_id
     assert isinstance(en_btn, MenuButtonWebApp)
-    assert en_btn.text == "University Map"
+    assert en_btn.text == "Map"
 
 
 def test_i18n_and_menu_labels_contain_no_emojis() -> None:

@@ -32,9 +32,9 @@ def menu_variants(key: str) -> tuple[str, ...]:
 
 _STRINGS: dict[str, dict[Language, str]] = {
     "menu_btn_map": {
-        "kk": "Университет картасы",
-        "ru": "Карта университета",
-        "en": "University Map",
+        "kk": "Карта",
+        "ru": "Карта",
+        "en": "Map",
     },
     "btn_open_moodle": {
         "kk": "Moodle ашу",
