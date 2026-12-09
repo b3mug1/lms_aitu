@@ -316,7 +316,7 @@ async def test_personal_accounts_isolation_and_workflow(
         tg_session.sent_texts.clear()
         await dp.feed_update(bot, _make_private_msg_update(46, user_a_id, "/check"))
         assert fetch_calls == 3
-        assert any("проверен менее 30 секунд назад" in txt for _, txt in tg_session.sent_texts)
+        assert any("менее 30 секунд назад" in txt for _, txt in tg_session.sent_texts)
 
         # /setcookie in group chat is rejected even if group matches
         tg_session.sent_texts.clear()

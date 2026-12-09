@@ -188,7 +188,7 @@ async def test_attendance_notifies_when_a_mark_is_posted_at_the_same_percentage(
     service = SyncService(sample_settings, FakeLMSClient(snapshots), db_session_factory, sender)
     await service.sync_once()
     assert (await service.sync_once()).notifications_sent == 1
-    assert "Посещаемость: <b>100%</b>" in sender.messages[-1]
+    assert "<b>Посещаемость:</b> <b>100%</b>" in sender.messages[-1]
     assert (await service.sync_once()).notifications_sent == 0
     report = await service.sync_once()
     assert report.notifications_sent == 1

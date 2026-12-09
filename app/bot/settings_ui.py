@@ -216,7 +216,7 @@ def render_settings_main(
 
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=btn_lang, callback_data="set:nav:lang")],
+            [InlineKeyboardButton(text=btn_lang, callback_data="set:nav:lang", style="primary")],
             [
                 InlineKeyboardButton(text=btn_notif, callback_data="set:nav:notif"),
                 InlineKeyboardButton(text=btn_dl, callback_data="set:nav:deadlines"),
@@ -225,7 +225,13 @@ def render_settings_main(
                 InlineKeyboardButton(text=btn_courses, callback_data="set:nav:courses"),
                 InlineKeyboardButton(text=btn_quiet, callback_data="set:nav:quiet"),
             ],
-            [InlineKeyboardButton(text=btn_conn, callback_data="set:nav:conn")],
+            [
+                InlineKeyboardButton(
+                    text=btn_conn,
+                    callback_data="set:nav:conn",
+                    style="success" if (connected or is_owner) else "primary",
+                )
+            ],
         ]
     )
     return text, markup
@@ -243,6 +249,7 @@ def render_settings_language(prefs: UserPreferences) -> tuple[str, InlineKeyboar
             InlineKeyboardButton(
                 text=f"✓ {LANGUAGE_LABELS[code]}" if code == lang else LANGUAGE_LABELS[code],
                 callback_data=f"set:lang:{code}",
+                style="success" if code == lang else None,
             )
         ]
         for code in SUPPORTED_LANGUAGES
@@ -283,12 +290,18 @@ def render_settings_notifications(prefs: UserPreferences) -> tuple[str, InlineKe
         ],
     }[lang]
 
+    att_style = {
+        "all": "success",
+        "alerts_only": "primary",
+        "off": "danger",
+    }.get(prefs.attendance_mode, "primary")
     att_prefix = {"kk": "Қатысу", "ru": "Посещаемость", "en": "Attendance"}[lang]
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
                 text=f"{label}: {_on_off(enabled, lang)}",
                 callback_data=cb,
+                style="success" if enabled else "danger",
             )
         ]
         for label, enabled, cb in items
@@ -298,6 +311,7 @@ def render_settings_notifications(prefs: UserPreferences) -> tuple[str, InlineKe
             InlineKeyboardButton(
                 text=f"{att_prefix}: {_att_mode_label(prefs.attendance_mode, lang)}",
                 callback_data="set:cyc:att",
+                style=att_style,
             )
         ]
     )
@@ -333,6 +347,7 @@ def render_settings_deadlines(prefs: UserPreferences) -> tuple[str, InlineKeyboa
         InlineKeyboardButton(
             text=(f"✓ {_hour_chip(h, lang)}" if h in active_set else _hour_chip(h, lang)),
             callback_data=f"set:rem:{h}",
+            style="success" if h in active_set else None,
         )
         for h in REMINDER_HOUR_CHOICES
     ]
@@ -350,8 +365,24 @@ def render_settings_deadlines(prefs: UserPreferences) -> tuple[str, InlineKeyboa
         "ru": f"Период /deadlines: {prefs.lookahead_days} дн.",
         "en": f"/deadlines window: {prefs.lookahead_days}d",
     }[lang]
-    rows.append([InlineKeyboardButton(text=skip_label, callback_data="set:tog:skip_sub")])
-    rows.append([InlineKeyboardButton(text=look_label, callback_data="set:cyc:lookahead")])
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=skip_label,
+                callback_data="set:tog:skip_sub",
+                style="success" if prefs.skip_submitted_deadlines else "danger",
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=look_label,
+                callback_data="set:cyc:lookahead",
+                style="primary",
+            )
+        ]
+    )
     rows.append([InlineKeyboardButton(text=t("btn_back", lang), callback_data="set:nav:main")])
     return title, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -422,6 +453,7 @@ def render_settings_courses(
                 InlineKeyboardButton(
                     text=f"[{tag}] {short_name}",
                     callback_data=f"set:mc:{cid}:{safe_page}",
+                    style="danger" if is_muted else "success",
                 )
             ]
         )
@@ -430,7 +462,11 @@ def render_settings_courses(
         nav_row: list[InlineKeyboardButton] = []
         if safe_page > 0:
             nav_row.append(
-                InlineKeyboardButton(text="‹", callback_data=f"set:nav:courses:{safe_page - 1}")
+                InlineKeyboardButton(
+                    text="‹",
+                    callback_data=f"set:nav:courses:{safe_page - 1}",
+                    style="primary",
+                )
             )
         nav_row.append(
             InlineKeyboardButton(
@@ -440,7 +476,11 @@ def render_settings_courses(
         )
         if safe_page < total_pages - 1:
             nav_row.append(
-                InlineKeyboardButton(text="›", callback_data=f"set:nav:courses:{safe_page + 1}")
+                InlineKeyboardButton(
+                    text="›",
+                    callback_data=f"set:nav:courses:{safe_page + 1}",
+                    style="primary",
+                )
             )
         rows.append(nav_row)
 
@@ -450,7 +490,15 @@ def render_settings_courses(
             "ru": "Включить все курсы",
             "en": "Unmute all courses",
         }[lang]
-        rows.append([InlineKeyboardButton(text=unmute_label, callback_data="set:mc:all_on")])
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=unmute_label,
+                    callback_data="set:mc:all_on",
+                    style="primary",
+                )
+            ]
+        )
 
     rows.append([InlineKeyboardButton(text=t("btn_back", lang), callback_data="set:nav:main")])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
@@ -502,6 +550,10 @@ def render_settings_quiet(
         "en": f"Timezone: {tz_label}",
     }[lang]
 
+    quiet_mode_style = {
+        "defer": "success",
+        "silent": "primary",
+    }.get(prefs.quiet_mode)
     preset_buttons = [
         InlineKeyboardButton(
             text=(
@@ -510,15 +562,22 @@ def render_settings_quiet(
                 else _format_quiet_window(s, e)
             ),
             callback_data=f"set:qw:{s}:{e}",
+            style="success" if (prefs.quiet_start_hour, prefs.quiet_end_hour) == (s, e) else None,
         )
         for s, e in QUIET_WINDOW_PRESETS
     ]
 
     rows = [
-        [InlineKeyboardButton(text=mode_btn, callback_data="set:cyc:quiet_mode")],
+        [
+            InlineKeyboardButton(
+                text=mode_btn,
+                callback_data="set:cyc:quiet_mode",
+                style=quiet_mode_style,
+            )
+        ],
         preset_buttons[:2],
         preset_buttons[2:],
-        [InlineKeyboardButton(text=tz_btn, callback_data="set:nav:tz")],
+        [InlineKeyboardButton(text=tz_btn, callback_data="set:nav:tz", style="primary")],
         [InlineKeyboardButton(text=t("btn_back", lang), callback_data="set:nav:main")],
     ]
     return title, InlineKeyboardMarkup(inline_keyboard=rows)
@@ -543,6 +602,7 @@ def render_settings_timezone(
                     else _tz_display(tz_name, default_tz_name)
                 ),
                 callback_data=f"set:tz:{idx}",
+                style="success" if tz_name == current_tz else None,
             )
         ]
         for idx, tz_name in enumerate(TIMEZONE_CHOICES)
@@ -597,7 +657,7 @@ def render_settings_connection(
         }[lang]
         return text, InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text=confirm_btn, callback_data="set:conn:disc_ok")],
+                [InlineKeyboardButton(text=confirm_btn, callback_data="set:conn:disc_ok", style="danger")],
                 [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="set:nav:conn")],
             ]
         )
@@ -627,12 +687,14 @@ def render_settings_connection(
             InlineKeyboardButton(
                 text=t("btn_open_moodle", lang),
                 url=f"{moodle_base_url.rstrip('/')}/my/",
+                style="primary",
             )
         ],
         [
             InlineKeyboardButton(
                 text=t("btn_refresh_session", lang),
                 callback_data="session:refresh",
+                style="success",
             )
         ],
     ]
@@ -642,13 +704,29 @@ def render_settings_connection(
             if has_device
             else t("btn_connect_extension", lang)
         )
-        rows.append([InlineKeyboardButton(text=pair_text, callback_data="session:pair_code")])
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=pair_text,
+                    callback_data="session:pair_code",
+                    style="primary",
+                )
+            ]
+        )
     if connected:
         disc_label = {
             "kk": "Moodle өшіру",
             "ru": "Отключить Moodle",
             "en": "Disconnect Moodle",
         }[lang]
-        rows.append([InlineKeyboardButton(text=disc_label, callback_data="set:conn:disc_ask")])
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=disc_label,
+                    callback_data="set:conn:disc_ask",
+                    style="danger",
+                )
+            ]
+        )
     rows.append([InlineKeyboardButton(text=t("btn_back", lang), callback_data="set:nav:main")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)

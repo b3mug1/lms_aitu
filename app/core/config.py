@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     moodle_cookie_encryption_key: SecretStr | None = None
     moodle_sso_profile_dir: str | None = None
     moodle_device_api_url: str | None = None
+    university_map_url: str | None = "https://yuujiso.github.io/aitumap/"
 
     # Scheduler & Notifications
     poll_interval_seconds: int = Field(default=60, ge=30)
@@ -67,6 +68,17 @@ class Settings(BaseSettings):
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.query or parts.fragment:
             raise ValueError("MOODLE_DEVICE_API_URL must be a public HTTPS URL")
+        return url
+
+    @field_validator("university_map_url", mode="before")
+    @classmethod
+    def validate_university_map_url(cls, value: str | None) -> str | None:
+        if not value or not value.strip():
+            return None
+        url = value.strip()
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+            raise ValueError("UNIVERSITY_MAP_URL must be a valid HTTPS URL")
         return url
 
     @field_validator("moodle_base_url")

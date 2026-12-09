@@ -14,7 +14,11 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.bot.handlers import BOT_COMMANDS, create_bot_router
+from app.bot.handlers import (
+    BOT_COMMANDS,
+    create_bot_router,
+    sync_university_map_menu_button,
+)
 from app.bot.sender import TelegramNotifier
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
@@ -105,6 +109,7 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
         dp = Dispatcher()
         dp.include_router(create_bot_router(settings, session_factory, sync_service))
         await bot.set_my_commands(BOT_COMMANDS)
+        await sync_university_map_menu_button(bot, None, settings, "ru")
 
         should_drop_webhook = drop_webhook or os.environ.get("TELEGRAM_DROP_WEBHOOK", "").lower() in ("1", "true", "yes")
         webhook_info = await bot.get_webhook_info()

@@ -44,14 +44,14 @@ def build_session_expired_prompt(
     """Build an expired-session notice with Moodle and interactive session-refresh buttons."""
     moodle_url = f"{moodle_base_url.rstrip('/')}/my/"
     rows: list[list[InlineKeyboardButton]] = [
-        [InlineKeyboardButton(text=t("btn_open_moodle", lang), url=moodle_url)],
-        [InlineKeyboardButton(text=t("btn_refresh_session", lang), callback_data="session:refresh")],
+        [InlineKeyboardButton(text=t("btn_open_moodle", lang), url=moodle_url, style="primary")],
+        [InlineKeyboardButton(text=t("btn_refresh_session", lang), callback_data="session:refresh", style="success")],
     ]
     if has_paired_device:
         action_hint = t("expired_hint_paired", lang)
     elif device_api_enabled:
         rows.append(
-            [InlineKeyboardButton(text=t("btn_connect_extension", lang), callback_data="session:pair_code")]
+            [InlineKeyboardButton(text=t("btn_connect_extension", lang), callback_data="session:pair_code", style="primary")]
         )
         action_hint = t("expired_hint_device_api", lang)
     else:

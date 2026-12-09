@@ -53,9 +53,9 @@ def format_new_course_file(
 ) -> str:
     norm = normalize_language(lang)
     labels = {
-        "kk": ("<b>Жаңа файл</b>", "Пән", "Бөлім", "Файлды ашу"),
-        "ru": ("📎 <b>Новый файл</b>", "Курс", "Раздел", "Открыть файл"),
-        "en": ("<b>New file</b>", "Course", "Section", "Open file"),
+        "kk": ("<b>Жаңа оқу материалы</b>", "Пән", "Бөлім", "Материалды ашу"),
+        "ru": ("<b>Новый материал курса</b>", "Курс", "Раздел", "Открыть материал"),
+        "en": ("<b>New course material</b>", "Course", "Section", "Open material"),
     }[norm]
     lines = [labels[0], f"<b>{labels[1]}:</b> {_esc(course_name)}"]
     if item.section_name:
@@ -206,15 +206,9 @@ def _grade_percentage(item: GradeModel | GradeDTO) -> float | None:
 
 
 def _score_dot(item: GradeModel | GradeDTO) -> str:
-    """Traffic-light marker for a score: green >=90, yellow 50-89, red <50 (pass mark)."""
-    pct = _grade_percentage(item)
-    if pct is None:
-        return ""
-    if pct >= 90:
-        return "🟢 "
-    if pct >= 50:
-        return "🟡 "
-    return "🔴 "
+    """Reserved score prefix (kept empty for clean emoji-free formatting)."""
+    _ = item
+    return ""
 
 
 def _compact_dt(
@@ -344,25 +338,25 @@ def format_welcome_message(
     user_part = f" ({_esc(snapshot.user_fullname)})" if snapshot.user_fullname else ""
     labels = {
         "kk": (
-            f"<b>Moodle қосылды</b>{user_part}",
-            f"Пәндер: <b>{len(snapshot.courses)}</b> · бағалар: <b>{len(snapshot.grades)}</b>",
-            f"Жақын мерзімдер: <b>{upcoming_deadlines}</b>",
-            "Бот жаңа бағалар, тапсырмалар және мерзімдер туралы хабарлайды.",
-            f"Жаңартылды: {format_local_dt(snapshot.fetched_at, tz, lang=norm)}",
+            f"<b>Moodle жүйесіне қосылу расталды</b>{user_part}",
+            f"<b>Пәндер:</b> {len(snapshot.courses)} · <b>Бағалар:</b> {len(snapshot.grades)}",
+            f"<b>Алдағы тапсыру мерзімдері:</b> {upcoming_deadlines}",
+            "Жаңа бағалар, тапсырмалар және тапсыру мерзімдері туралы хабарландырулар іске қосылды.",
+            f"<b>Жаңартылған уақыты:</b> {format_local_dt(snapshot.fetched_at, tz, lang=norm)}",
         ),
         "ru": (
-            f"✅ <b>Moodle подключён</b>{user_part}",
-            f"Предметы: <b>{len(snapshot.courses)}</b> · оценки: <b>{len(snapshot.grades)}</b>",
-            f"Ближайшие сроки: <b>{upcoming_deadlines}</b>",
-            "Бот сообщит о новых оценках, заданиях и сроках сдачи.",
-            f"Обновлено: {format_local_dt(snapshot.fetched_at, tz, lang=norm)}",
+            f"<b>Moodle подключён</b>{user_part}",
+            f"<b>Предметы:</b> {len(snapshot.courses)} · <b>Оценки:</b> {len(snapshot.grades)}",
+            f"<b>Ближайшие сроки сдачи:</b> {upcoming_deadlines}",
+            "Уведомления о новых оценках, заданиях и сроках сдачи активны.",
+            f"<b>Обновлено:</b> {format_local_dt(snapshot.fetched_at, tz, lang=norm)}",
         ),
         "en": (
-            f"<b>Moodle connected</b>{user_part}",
-            f"Courses: <b>{len(snapshot.courses)}</b> · grades: <b>{len(snapshot.grades)}</b>",
-            f"Upcoming deadlines: <b>{upcoming_deadlines}</b>",
-            "The bot will notify you about new grades, assignments, and deadlines.",
-            f"Updated: {format_local_dt(snapshot.fetched_at, tz, lang=norm)}",
+            f"<b>Moodle connection confirmed</b>{user_part}",
+            f"<b>Courses:</b> {len(snapshot.courses)} · <b>Grades:</b> {len(snapshot.grades)}",
+            f"<b>Upcoming deadlines:</b> {upcoming_deadlines}",
+            "Notifications for new grades, assignments, and deadlines are active.",
+            f"<b>Updated:</b> {format_local_dt(snapshot.fetched_at, tz, lang=norm)}",
         ),
     }[norm]
     lines = [
@@ -386,9 +380,9 @@ def format_new_assignment(
     mod_map = _MODULE_LABELS[norm]
     label = mod_map.get(assignment.module_type, mod_map["default"])
     labels = {
-        "kk": (f"<b>Жаңа: {label.lower()}</b>", "Пән", "Атауы", "Дедлайн", "көрсетілмеген", "Сипаттама"),
-        "ru": (f"🆕 <b>Новое: {label.lower()}</b>", "Курс", "Название", "Дедлайн", "не указан", "Описание"),
-        "en": (f"<b>New {label.lower()}</b>", "Course", "Title", "Deadline", "not set", "Description"),
+        "kk": (f"<b>Жаңа {label.lower()}</b>", "Пән", "Атауы", "Тапсыру мерзімі", "көрсетілмеген", "Сипаттамасы"),
+        "ru": (f"<b>Новое: {label.lower()}</b>", "Курс", "Название", "Срок сдачи", "не указан", "Описание"),
+        "en": (f"<b>New {label.lower()}</b>", "Course", "Title", "Due date", "not specified", "Description"),
     }[norm]
     lines = [
         labels[0],
@@ -421,9 +415,9 @@ def format_deadline_changed(
 ) -> str:
     norm = normalize_language(lang)
     labels = {
-        "kk": ("<b>Тапсыру мерзімі өзгерді</b>", "Пән", "Тапсырма", "Бұрын", "Енді", "мерзім алынып тасталды"),
-        "ru": ("🗓 <b>Изменился срок сдачи</b>", "Курс", "Задание", "Было", "Стало", "срок снят / не указан"),
-        "en": ("<b>Deadline changed</b>", "Course", "Assignment", "Was", "Now", "removed / not set"),
+        "kk": ("<b>Тапсыру мерзімі өзгерді</b>", "Пән", "Тапсырма", "Бұрынғы мерзім", "Жаңа мерзім", "мерзім алынып тасталды"),
+        "ru": ("<b>Изменился срок сдачи</b>", "Курс", "Задание", "Прежний срок", "Новый срок", "срок снят / не указан"),
+        "en": ("<b>Deadline updated</b>", "Course", "Assignment", "Previous due date", "New due date", "removed / not specified"),
     }[norm]
     lines = [
         labels[0],
@@ -457,25 +451,25 @@ def format_deadline_reminder(
         if threshold_minutes <= 180:
             header = "<b>ШҰҒЫЛ ДЕДЛАЙН</b>"
         elif threshold_minutes <= 720:
-            header = "<b>Дедлайн жақындады</b>"
+            header = "<b>ДЕДЛАЙН ЖАҚЫНДАДЫ</b>"
         else:
-            header = "<b>Дедлайн туралы еске салу</b>"
+            header = "<b>ДЕДЛАЙН ТУРАЛЫ ЕСКЕРТУ</b>"
         l_course, l_task, l_due = "Пән", "Тапсырма", "Тапсыру мерзімі"
     elif norm == "en":
         if threshold_minutes <= 180:
             header = "<b>URGENT DEADLINE</b>"
         elif threshold_minutes <= 720:
-            header = "<b>Deadline soon</b>"
+            header = "<b>UPCOMING DEADLINE</b>"
         else:
-            header = "<b>Deadline reminder</b>"
-        l_course, l_task, l_due = "Course", "Assignment", "Due"
+            header = "<b>DEADLINE REMINDER</b>"
+        l_course, l_task, l_due = "Course", "Assignment", "Due date"
     else:
         if threshold_minutes <= 180:
-            header = "🚨 <b>СРОЧНЫЙ ДЕДЛАЙН</b>"
+            header = "<b>СРОЧНЫЙ ДЕДЛАЙН</b>"
         elif threshold_minutes <= 720:
-            header = "⏰ <b>Дедлайн уже скоро</b>"
+            header = "<b>ПРИБЛИЖАЕТСЯ ДЕДЛАЙН</b>"
         else:
-            header = "⏰ <b>Напоминание о дедлайне</b>"
+            header = "<b>НАПОМИНАНИЕ О ДЕДЛАЙНЕ</b>"
         l_course, l_task, l_due = "Курс", "Задание", "Срок сдачи"
 
     threshold_text = format_threshold_label(threshold_minutes, lang=norm)
@@ -555,30 +549,30 @@ def format_attendance_notification(
     }
     status_labels = status_labels_map[norm]
     ui_labels = {
-        "kk": ("<b>Қатысу жаңартылды</b>", "Пән", "Белгі", "Сабақ түрі", "Қатысу"),
-        "ru": ("📋 <b>Обновлена посещаемость</b>", "Курс", "Отметка", "Тип занятия", "Посещаемость"),
-        "en": ("<b>Attendance updated</b>", "Course", "Mark", "Session type", "Attendance"),
+        "kk": ("<b>Қатысу деректері жаңартылды</b>", "Пән", "Мәртебесі", "Сабақ түрі", "Қатысу"),
+        "ru": ("<b>Обновлена посещаемость</b>", "Курс", "Отметка", "Тип занятия", "Посещаемость"),
+        "en": ("<b>Attendance updated</b>", "Course", "Status", "Session type", "Attendance"),
     }[norm]
     lines = [
         ui_labels[0],
-        f"{ui_labels[1]}: {_esc(grade.course_name or f'#{grade.course_id}')}",
+        f"<b>{ui_labels[1]}:</b> {_esc(grade.course_name or f'#{grade.course_id}')}",
     ]
     labels = dict.fromkeys(status_labels.get(status.casefold(), status) for status in statuses)
     if labels:
-        lines.append(f"{ui_labels[2]}: {_esc(', '.join(labels))}")
+        lines.append(f"<b>{ui_labels[2]}:</b> {_esc(', '.join(labels))}")
     descriptions = list(dict.fromkeys(
         describe_session(description)
         for description in (session_descriptions or [])
         if description
     ))
     if descriptions:
-        lines.append(f"{ui_labels[3]}: {_esc('; '.join(descriptions))}")
+        lines.append(f"<b>{ui_labels[3]}:</b> {_esc('; '.join(descriptions))}")
     if percentage is not None:
         current = f"{percentage:.2f}".rstrip("0").rstrip(".") + "%"
         if previous_percentage is not None and previous_percentage != percentage:
             old = f"{previous_percentage:.2f}".rstrip("0").rstrip(".") + "%"
             current = f"{old} → {current}"
-        lines.append(f"{ui_labels[4]}: <b>{current}</b>")
+        lines.append(f"<b>{ui_labels[4]}:</b> <b>{current}</b>")
     link = _format_link(grade.url, lang=norm)
     if link:
         lines.append(link)
@@ -594,8 +588,8 @@ def format_grade_notification(
     norm = normalize_language(lang)
     labels = {
         "kk": ("<b>Баға жаңартылды</b>", "<b>Баға қойылды</b>", "Пән", "Жұмыс", "Баға", "Пікір"),
-        "ru": ("✏️ <b>Оценка обновлена</b>", "🎓 <b>Выставлена оценка</b>", "Курс", "Работа", "Оценка", "Комментарий"),
-        "en": ("<b>Grade updated</b>", "<b>New grade</b>", "Course", "Item", "Grade", "Feedback"),
+        "ru": ("<b>Оценка обновлена</b>", "<b>Выставлена оценка</b>", "Курс", "Работа", "Оценка", "Комментарий"),
+        "en": ("<b>Grade updated</b>", "<b>Grade posted</b>", "Course", "Item", "Grade", "Feedback"),
     }[norm]
     header = labels[0] if is_update else labels[1]
     score_parts = [_esc(grade.grade_formatted)]
@@ -635,8 +629,8 @@ def format_deadlines_list(
     norm = normalize_language(lang)
     labels = {
         "kk": (
-            "<b>Тапсыру мерзімдері</b>\nАлдағы кезеңге мерзімі бар тапсырмалар жоқ.",
-            "<b>Тапсыру мерзімдері</b>\nАлдағы тапсырылмаған тапсырмалар жоқ.",
+            "<b>Тапсыру мерзімдері</b>\nАлдағы кезеңге тапсыру мерзімі бар тапсырмалар жоқ.",
+            "<b>Тапсыру мерзімдері</b>\nАлдағы орындалмаған тапсырмалар жоқ.",
             "АЛДАҒЫ МЕРЗІМДЕР · ТАПСЫРЫЛҒАНДАРМЕН",
             "АЛДАҒЫ МЕРЗІМДЕР",
             "тапсырылды",
@@ -645,14 +639,14 @@ def format_deadlines_list(
             "<b>{header} · {count}</b>",
         ),
         "ru": (
-            "🗓 <b>Сроки сдачи</b>\nНа ближайший период заданий со сроком сдачи нет.",
-            "🗓 <b>Сроки сдачи</b>\nБлижайших несданных заданий нет.",
+            "<b>Сроки сдачи</b>\nНа ближайший период заданий со сроком сдачи нет.",
+            "<b>Сроки сдачи</b>\nБлижайших невыполненных заданий нет.",
             "БЛИЖАЙШИЕ СРОКИ СДАЧИ · ВКЛЮЧАЯ СДАННЫЕ",
             "БЛИЖАЙШИЕ СРОКИ СДАЧИ",
             "сдано",
             "срок не указан",
             "срок истёк",
-            "🗓 <b>{header} · {count}</b>",
+            "<b>{header} · {count}</b>",
         ),
         "en": (
             "<b>Deadlines</b>\nNo assignments with due dates in the upcoming period.",
@@ -716,7 +710,7 @@ def format_grades_list(
             "Подтверждённых оценок пока нет. Нулевые записи без даты оценки "
             "или комментария можно посмотреть в разделе «Предметы».",
             "Без названия предмета",
-            "🎓 <b>Последние оценки</b>",
+            "<b>Последние оценки</b>",
             "Нулевые записи без даты оценки или комментария доступны в разделе «Предметы».",
         ),
         "en": (
@@ -787,7 +781,7 @@ def _format_course_outcome(
             for problem in admission.problems:
                 lines.append(f"  • {_esc(problem)} — retake (summer)")
         else:
-            lines.append("<b>ИТОГ · ⚠ НЕ ДОПУЩЕН</b>")
+            lines.append("<b>ИТОГ · НЕ ДОПУЩЕН</b>")
             lines.append(f"  • {rk_line}")
             for problem in admission.problems:
                 lines.append(f"  • {_esc(problem)} — летник")
@@ -906,23 +900,23 @@ def format_course_details(
             "tasks_missing": "<b>ТАПСЫРМАЛАР</b> · табылмады",
         },
         "ru": {
-            "title_prefix": "📚 ",
-            "teacher": "Преподаватель",
+            "title_prefix": "",
+            "teacher": "<b>Преподаватель:</b>",
             "register": "РЕГИСТР",
             "grades": "ОЦЕНКИ",
             "no_grades": "<b>ОЦЕНКИ</b> · пока нет выставленных оценок",
             "comment": "Комментарий",
-            "tasks_active": "📝 <b>ЗАДАНИЯ · активны {n}</b>",
-            "tasks_none_active": "📝 <b>ЗАДАНИЯ</b> · активных нет",
+            "tasks_active": "<b>ЗАДАНИЯ · активны {n}</b>",
+            "tasks_none_active": "<b>ЗАДАНИЯ</b> · активных нет",
             "no_due": "срок не указан",
             "submitted": "сдано",
             "not_submitted": "не сдано",
             "past": "Прошедшие дедлайны",
-            "tasks_missing": "📝 <b>ЗАДАНИЯ</b> · не найдены",
+            "tasks_missing": "<b>ЗАДАНИЯ</b> · не найдены",
         },
         "en": {
             "title_prefix": "",
-            "teacher": "Instructor",
+            "teacher": "<b>Instructor:</b>",
             "register": "REGISTER",
             "grades": "GRADES",
             "no_grades": "<b>GRADES</b> · none posted yet",
@@ -942,7 +936,10 @@ def format_course_details(
     course_title = _safe_anchor(course.url, course_name)
     lines = [f"{labels['title_prefix']}<b>{course_title}</b>"]
     if separator and teacher_name:
-        lines.append(f"{labels['teacher']}: {_esc(teacher_name)}")
+        if norm == "kk":
+            lines.append(f"<b>{labels['teacher']}:</b> {_esc(teacher_name)}")
+        else:
+            lines.append(f"{labels['teacher']} {_esc(teacher_name)}")
 
     register_grades = [
         g
@@ -1092,13 +1089,13 @@ def format_sync_status(
     else:
         status_line = "Работает штатно" if state.consecutive_errors == 0 else f"Ошибок подряд: {state.consecutive_errors}"
         lines = [
-            "⚙️ <b>Состояние подключения</b>",
+            "<b>Состояние подключения</b>",
             f"<b>Состояние:</b> {status_line}",
             f"<b>Режим Moodle:</b> <code>{_esc(state.active_mode or 'не определён')}</code>",
             f"<b>Последняя проверка:</b> {format_local_dt(state.last_sync_at, tz, lang=norm)}",
             f"<b>Последний успех:</b> {format_local_dt(state.last_success_at, tz, lang=norm)}",
         ]
-        err_label = "Что случилось"
+        err_label = "Причина"
 
     lines.extend(
         format_student_profile_lines(

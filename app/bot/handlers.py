@@ -7,8 +7,8 @@ from hashlib import sha256
 from html import escape
 from time import monotonic
 
-from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
     BotCommand,
@@ -16,8 +16,10 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
+    MenuButtonWebApp,
     Message,
     ReplyKeyboardMarkup,
+    WebAppInfo,
 )
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -205,6 +207,7 @@ def _build_courses_keyboard(courses: list[CourseDTO | CourseModel]) -> InlineKey
             InlineKeyboardButton(
                 text=course.name[:60],
                 callback_data=f"course:{course.id}",
+                style="primary",
             )
         ]
         for course in courses
@@ -220,11 +223,43 @@ def _build_course_back_keyboard(course_id: int, lang: str = "ru") -> InlineKeybo
                     text=t("btn_back_to_list", lang), callback_data="courses:list"
                 ),
                 InlineKeyboardButton(
-                    text=t("btn_reload", lang), callback_data=f"course:{course_id}"
+                    text=t("btn_reload", lang),
+                    callback_data=f"course:{course_id}",
+                    style="success",
                 ),
             ]
         ]
     )
+
+
+def build_university_map_menu_button(
+    settings: Settings, lang: str = "ru"
+) -> MenuButtonWebApp | None:
+    """Build a localized Telegram Web App menu button for the university map."""
+    if not settings.university_map_url:
+        return None
+    return MenuButtonWebApp(
+        text=t("menu_btn_map", lang),
+        web_app=WebAppInfo(url=settings.university_map_url),
+    )
+
+
+async def sync_university_map_menu_button(
+    bot: Bot | None,
+    chat_id: int | None,
+    settings: Settings,
+    lang: str = "ru",
+) -> None:
+    """Apply the university map menu button globally or for a specific chat."""
+    if bot is None:
+        return
+    menu_button = build_university_map_menu_button(settings, lang)
+    if menu_button is None:
+        return
+    try:
+        await bot.set_chat_menu_button(chat_id=chat_id, menu_button=menu_button)
+    except TelegramAPIError:
+        pass
 
 
 def create_bot_router(
@@ -316,6 +351,7 @@ def create_bot_router(
                         InlineKeyboardButton(
                             text=t("btn_open_moodle", lang),
                             url=f"{settings.moodle_base_url.rstrip('/')}/my/",
+                            style="primary",
                         )
                     ]
                 ]
@@ -356,7 +392,13 @@ def create_bot_router(
         cancel_markup = (
             InlineKeyboardMarkup(
                 inline_keyboard=[
-                    [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="session:cancel")]
+                    [
+                        InlineKeyboardButton(
+                            text=t("btn_cancel", lang),
+                            callback_data="session:cancel",
+                            style="danger",
+                        )
+                    ]
                 ]
             )
             if from_refresh_flow
@@ -435,7 +477,13 @@ def create_bot_router(
         raw_text = (message.text or "").strip()
         cancel_markup = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="session:cancel")]
+                [
+                    InlineKeyboardButton(
+                        text=t("btn_cancel", lang),
+                        callback_data="session:cancel",
+                        style="danger",
+                    )
+                ]
             ]
         )
         if raw_text.startswith("/"):
@@ -620,6 +668,9 @@ def create_bot_router(
                     message.from_user
                     and await user_account_exists(session_factory, message.from_user.id)
                 )
+                await sync_university_map_menu_button(
+                    message.bot, message.chat.id, settings, lang
+                )
                 if connected:
                     await message.answer(
                         t("start_connected", lang),
@@ -633,22 +684,28 @@ def create_bot_router(
                 return
             if not await _is_authorized_message(message):
                 return
+            owner_prefs = await _get_prefs(
+                message.from_user.id if message.from_user else settings.telegram_chat_id
+            )
+            await sync_university_map_menu_button(
+                message.bot, message.chat.id, settings, owner_prefs.language
+            )
             async with session_factory() as session:
                 repo = LMSRepository(session)
                 state = await repo.get_or_create_sync_state()
                 course_count = len(await repo.list_courses())
             if state.initialized:
                 text = (
-                    "👋 <b>Добро пожаловать!</b>\n\n"
-                    f"Moodle подключён · предметов: <b>{course_count}</b>\n"
-                    "Бот сообщит о новых заданиях, сроках и оценках.\n\n"
+                    "<b>Информационный портал Moodle</b>\n\n"
+                    f"Подключение к системе активно · предметов: <b>{course_count}</b>.\n"
+                    "Бот обеспечивает автоматический контроль новых заданий, сроков сдачи и выставленных оценок.\n\n"
                     "Выберите действие в меню ниже."
                 )
             else:
                 text = (
-                    "👋 <b>Привет! Я слежу за Moodle</b>\n\n"
-                    "Нажмите «Проверить Moodle», чтобы загрузить предметы и включить уведомления. "
-                    "В разделе «Предметы» откроются задания и оценки по каждому курсу."
+                    "<b>Информационный портал Moodle</b>\n\n"
+                    "Для загрузки дисциплин и активации уведомлений выберите «Проверить Moodle».\n"
+                    "В разделе «Предметы» отображаются задания и ведомость оценок по каждому курсу."
                 )
             await message.answer(text, reply_markup=MAIN_MENU)
             return
@@ -684,7 +741,7 @@ def create_bot_router(
         if message.from_user is not None:
             _clear_awaiting_cookie(message.from_user.id)
         if message.chat.type != "private":
-            await message.answer("Отправьте команду с cookie боту в личном чате, не в группе.")
+            await message.answer("<b>Ограничение доступа</b>\n\nОтправка cookie поддерживается исключительно в личном чате с ботом.")
             return
 
         prefs = await _get_prefs(message.from_user.id if message.from_user else None)
@@ -693,11 +750,11 @@ def create_bot_router(
         if not cookie_value:
             if message.chat.id == settings.telegram_chat_id and settings.moodle_sso_profile_dir:
                 await message.answer(
-                    "<b>Подключение Moodle</b>\n\n"
-                    "Бот автоматически обновляет сессию владельца через сохранённый профиль Microsoft. "
-                    "Чтобы проверить подключение сейчас, отправьте /check.\n\n"
-                    "Если Microsoft запросит вход, запустите "
-                    "<code>python -m app.moodle_sso_login</code> на компьютере с профилем."
+                    "<b>Подключение к системе Moodle</b>\n\n"
+                    "Сессия владельца обновляется автоматически с использованием сохранённого профиля Microsoft. "
+                    "Для немедленной проверки подключения используйте команду /check.\n\n"
+                    "При запросе повторной авторизации Microsoft выполните "
+                    "<code>python -m app.moodle_sso_login</code> на компьютере с сохранённым профилем."
                 )
                 return
             if message.from_user is None:
@@ -711,12 +768,14 @@ def create_bot_router(
                     InlineKeyboardButton(
                         text=t("btn_open_moodle", lang),
                         url=settings.moodle_base_url,
+                        style="primary",
                     )
                 ],
                 [
                     InlineKeyboardButton(
                         text=t("btn_refresh_session", lang),
                         callback_data="session:refresh",
+                        style="success",
                     )
                 ],
             ]
@@ -726,6 +785,7 @@ def create_bot_router(
                         InlineKeyboardButton(
                             text=t("btn_connect_extension", lang),
                             callback_data="session:pair_code",
+                            style="primary",
                         )
                     ]
                 )
@@ -922,6 +982,10 @@ def create_bot_router(
                     if connected
                     else build_connect_menu(updated.language)
                 )
+                if msg.chat.type == "private":
+                    await sync_university_map_menu_button(
+                        msg.bot, msg.chat.id, settings, updated.language
+                    )
                 await msg.answer(
                     t("language_updated_reply", updated.language),
                     reply_markup=reply_kb,
@@ -1269,7 +1333,7 @@ def create_bot_router(
         device_api_enabled = bool(settings.moodle_device_api_url)
         moodle_url = f"{settings.moodle_base_url.rstrip('/')}/my/"
         rows: list[list[InlineKeyboardButton]] = [
-            [InlineKeyboardButton(text=t("btn_open_moodle", lang), url=moodle_url)],
+            [InlineKeyboardButton(text=t("btn_open_moodle", lang), url=moodle_url, style="primary")],
         ]
         if has_device or transient_error:
             rows.append(
@@ -1277,6 +1341,7 @@ def create_bot_router(
                     InlineKeyboardButton(
                         text=t("btn_check_again", lang),
                         callback_data="session:refresh",
+                        style="success",
                     )
                 ]
             )
@@ -1286,8 +1351,24 @@ def create_bot_router(
                 if has_device
                 else t("btn_connect_extension", lang)
             )
-            rows.append([InlineKeyboardButton(text=pair_label, callback_data="session:pair_code")])
-        rows.append([InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="session:cancel")])
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=pair_label,
+                        callback_data="session:pair_code",
+                        style="primary",
+                    )
+                ]
+            )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=t("btn_cancel", lang),
+                    callback_data="session:cancel",
+                    style="danger",
+                )
+            ]
+        )
         markup = InlineKeyboardMarkup(inline_keyboard=rows)
 
         if transient_error:
@@ -1420,33 +1501,37 @@ def create_bot_router(
             now_dt = datetime.now(timezone.utc)
             if state.last_success_at and (now_dt - state.last_success_at).total_seconds() < 60:
                 await message.answer(
-                    "Moodle уже проверен менее минуты назад. Данные актуальны.\n"
-                    "Для просмотра предметов и сроков выберите пункт в меню ниже.",
+                    "<b>Данные актуальны</b>\n\n"
+                    "Синхронизация с Moodle выполнена менее минуты назад.\n"
+                    "Для просмотра дисциплин и сроков сдачи используйте меню ниже.",
                     reply_markup=MAIN_MENU,
                 )
                 return
 
-        await message.answer("Проверяю Moodle...")
+        await message.answer("Выполняется синхронизация с Moodle...")
         report = await sync_service.sync_once(trigger="manual")
         if not report.ok:
             await message.answer(
-                f"Не удалось проверить Moodle.\n{format_sync_error(report.error)}"
+                f"<b>Ошибка синхронизации с Moodle</b>\n\n{format_sync_error(report.error)}"
             )
             return
 
         if report.skipped:
-            await message.answer("Проверка Moodle уже выполняется. Попробуйте позже.")
+            await message.answer("Синхронизация с Moodle уже выполняется. Повторите запрос позднее.")
         elif report.notifications_sent == 0:
-            await message.answer("Проверка завершена. Новых изменений нет.")
+            await message.answer("<b>Синхронизация завершена</b>\n\nНовых изменений не обнаружено.")
         elif report.is_bootstrap:
-            await message.answer("Первая проверка завершена. Теперь можно открыть сроки сдачи и предметы в меню.")
+            await message.answer(
+                "<b>Первичная синхронизация завершена</b>\n\n"
+                "Перечень дисциплин и график сроков сдачи доступны в меню ниже."
+            )
         else:
             await message.answer(
-                "Проверка завершена.\n"
-                f"Отправлено уведомлений: <b>{report.notifications_sent}</b> "
-                f"(оценки: {report.new_grades + report.updated_grades}, "
-                f"задания: {report.new_assignments}, "
-                f"дедлайны: {report.deadline_reminders + report.deadline_changes})."
+                "<b>Синхронизация завершена</b>\n\n"
+                f"Отправлено уведомлений: <b>{report.notifications_sent}</b>\n"
+                f"• <b>Оценки:</b> {report.new_grades + report.updated_grades}\n"
+                f"• <b>Задания:</b> {report.new_assignments}\n"
+                f"• <b>Сроки сдачи:</b> {report.deadline_reminders + report.deadline_changes}"
             )
 
     @router.message(Command("deadlines"))
@@ -1589,7 +1674,6 @@ def create_bot_router(
 
     @router.message(Command("scholarship", "calc", "stipendia"))
     @router.message(F.text.in_(menu_variants("scholarship")))
-    @router.message(F.text == "🎓 Стипендия")
     @router.message(F.text == "Шансы на стипендию")
     async def cmd_scholarship(
         message: Message, command: CommandObject | None = None
@@ -1772,7 +1856,7 @@ def create_bot_router(
                 repo = LMSRepository(session)
                 course = await repo.get_course(course_id)
                 if course is None:
-                    await callback.answer("Курс не найден. Запустите /check.", show_alert=True)
+                    await callback.answer("Курс не найден. Выполните синхронизацию командой /check.", show_alert=True)
                     return
                 assignments = await repo.list_course_assignments(course_id)
                 grades = await repo.list_course_grades(course_id)
@@ -1803,16 +1887,18 @@ def create_bot_router(
     @router.message(Command("setcookie"))
     async def cmd_setcookie(message: Message, command: CommandObject) -> None:
         if message.chat.type != "private":
-            await message.answer("Отправляйте /setcookie только в личном чате с ботом, не в группе.")
+            await message.answer(
+                "<b>Ограничение доступа</b>\n\nКоманда /setcookie доступна только в личном чате с ботом."
+            )
             return
         if not await _is_authorized_message(message):
             return
         cookie_val = (command.args or "").strip()
         if not cookie_val:
             await message.answer(
-                "Войдите в Moodle через браузер. Найдите cookie MoodleSession "
-                "в инструментах разработчика браузера (Application → Cookies). "
-                "Затем отправьте в личном чате:\n"
+                "<b>Инструкция по обновлению сессии</b>\n\n"
+                "Авторизуйтесь в Moodle через браузер, скопируйте значение cookie <code>MoodleSession</code> "
+                "в инструментах разработчика (Application → Cookies) и отправьте в личном чате:\n"
                 "<code>/setcookie значение_MoodleSession</code>"
             )
             return
@@ -1822,20 +1908,20 @@ def create_bot_router(
             pass
         cleaned_cookie = cookie_val.partition("=")[2].strip() if cookie_val.startswith("MoodleSession=") else cookie_val
         if not is_valid_cookie_format(cleaned_cookie):
-            await message.answer("Некорректный формат MoodleSession cookie.")
+            await message.answer("<b>Ошибка формата</b>\n\nУказано некорректное значение cookie <code>MoodleSession</code>.")
             return
-        await message.answer("Обновляю сессию и проверяю подключение к Moodle...")
+        await message.answer("Выполняется обновление сессии и проверка подключения к Moodle...")
         report = await sync_service.update_session_cookie(cookie_val)
         if report.skipped:
-            await message.answer("Проверка Moodle уже выполняется. Повторите команду позже.")
+            await message.answer("Синхронизация с Moodle уже выполняется. Повторите команду позднее.")
             return
         if not report.ok:
             await message.answer(
-                "Не удалось обновить сессию. Новая cookie не сохранена.\n"
+                "<b>Ошибка обновления сессии</b>\n\nНовая cookie не сохранена.\n"
                 f"{format_sync_error(report.error)}"
             )
             return
-        await message.answer("Сессия Moodle обновлена. Проверка прошла успешно.")
+        await message.answer("<b>Сессия Moodle обновлена</b>\n\nПроверка подключения выполнена успешно.")
 
     @router.message(Command("profile"))
     @router.message(F.text.in_(menu_variants("profile")))
@@ -1894,7 +1980,7 @@ def create_bot_router(
             report = await sync_service.sync_once(trigger="profile")
             if not report.ok and not state.user_fullname:
                 await message.answer(
-                    f"Не удалось получить профиль из Moodle.\n{format_sync_error(report.error, lang=lang)}"
+                    f"<b>Ошибка получения профиля</b>\n\nНе удалось загрузить данные профиля из Moodle.\n{format_sync_error(report.error, lang=lang)}"
                 )
                 return
             async with session_factory() as session:
@@ -1978,7 +2064,7 @@ def create_bot_router(
         if not await _is_authorized_message(message):
             return
         await message.answer(
-            "Выберите действие в меню ниже. Кнопка «Помощь» объясняет, где что найти.",
+            "Выберите действие в меню ниже. Подробное описание разделов доступно в пункте «Помощь».",
             reply_markup=build_main_menu(lang),
         )
 

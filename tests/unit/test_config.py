@@ -57,3 +57,44 @@ def test_settings_rejects_invalid_timezone() -> None:
             moodle_token="tok",
             timezone="Mars/Olympus",
         )
+
+
+def test_settings_validates_university_map_url() -> None:
+    s_default = Settings(
+        _env_file=None,
+        telegram_bot_token="123:ABC",
+        telegram_chat_id=1001,
+        moodle_base_url="https://moodle.uni.edu",
+        moodle_token="tok",
+    )
+    assert s_default.university_map_url == "https://yuujiso.github.io/aitumap/"
+
+    s_empty = Settings(
+        _env_file=None,
+        telegram_bot_token="123:ABC",
+        telegram_chat_id=1001,
+        moodle_base_url="https://moodle.uni.edu",
+        moodle_token="tok",
+        university_map_url="   ",
+    )
+    assert s_empty.university_map_url is None
+
+    s_valid = Settings(
+        _env_file=None,
+        telegram_bot_token="123:ABC",
+        telegram_chat_id=1001,
+        moodle_base_url="https://moodle.uni.edu",
+        moodle_token="tok",
+        university_map_url=" https://map.astanait.edu.kz/?floor=1 ",
+    )
+    assert s_valid.university_map_url == "https://map.astanait.edu.kz/?floor=1"
+
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            telegram_bot_token="123:ABC",
+            telegram_chat_id=1001,
+            moodle_base_url="https://moodle.uni.edu",
+            moodle_token="tok",
+            university_map_url="http://map.astanait.edu.kz",
+        )

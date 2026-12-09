@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 from aiogram import Bot
 
-from app.bot.handlers import BOT_COMMANDS
+from app.bot.handlers import BOT_COMMANDS, sync_university_map_menu_button
 from app.core.config import Settings
 
 
@@ -42,6 +42,7 @@ async def register_webhook(origin: str) -> None:
             allowed_updates=["message", "callback_query"],
         )
         await bot.set_my_commands(BOT_COMMANDS)
+        await sync_university_map_menu_button(bot, None, settings, "ru")
         info = await bot.get_webhook_info()
         if info.url != webhook_url:
             raise RuntimeError("Telegram did not confirm the webhook URL")

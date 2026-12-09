@@ -196,7 +196,7 @@ async def test_bot_commands_and_chat_authorization(
         tg_session.sent_markups.clear()
         await dp.feed_update(bot, _make_command_update(10, sample_settings.telegram_chat_id, cmd))
         assert len(tg_session.sent_texts) == 1
-        assert "Выберите предмет" in tg_session.sent_texts[0][1]
+        assert "Выберите дисциплину" in tg_session.sent_texts[0][1]
         markup = tg_session.sent_markups[0]
         assert markup is not None
         assert markup.inline_keyboard[0][0].callback_data == "course:1"
@@ -223,7 +223,7 @@ async def test_bot_commands_and_chat_authorization(
         bot,
         _make_callback_update(12, sample_settings.telegram_chat_id, "courses:list"),
     )
-    assert "Выберите предмет" in tg_session.edited_texts[0]
+    assert "Выберите дисциплину" in tg_session.edited_texts[0]
 
     # 6. /deadlines, /grades recent, /status, /scholarship
     for cmd, expected in [

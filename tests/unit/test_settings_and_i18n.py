@@ -18,16 +18,44 @@ from aiogram.methods import (
     EditMessageReplyMarkup,
     EditMessageText,
     SendMessage,
+    SetChatMenuButton,
     TelegramMethod,
 )
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import (
+    CallbackQuery,
+    Chat,
+    MenuButtonWebApp,
+    Message,
+    Update,
+    User,
+)
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
-from app.bot.handlers import create_bot_router
+from app.bot.handlers import (
+    _build_course_back_keyboard,
+    _build_courses_keyboard,
+    build_university_map_menu_button,
+    create_bot_router,
+    sync_university_map_menu_button,
+)
 from app.bot.sender import TelegramNotifier
+from app.bot.settings_ui import (
+    render_settings_connection,
+    render_settings_courses,
+    render_settings_deadlines,
+    render_settings_language,
+    render_settings_main,
+    render_settings_notifications,
+    render_settings_quiet,
+    render_settings_timezone,
+)
 from app.core.config import Settings
-from app.core.keep_alive import keep_alive_all_student_sessions
+from app.core.i18n import MENU_KEYS, _STRINGS
+from app.core.keep_alive import (
+    build_session_expired_prompt,
+    keep_alive_all_student_sessions,
+)
 from app.core.user_preferences import (
     TIMEZONE_CHOICES,
     is_in_quiet_hours,
@@ -54,6 +82,7 @@ class RecordingTelegramSession(BaseSession):
         self.edited_markups: list[Any] = []
         self.callback_answers: list[str | None] = []
         self.deleted_message_ids: list[int] = []
+        self.menu_buttons: list[tuple[int | None, Any]] = []
 
     async def make_request(
         self,
@@ -61,6 +90,9 @@ class RecordingTelegramSession(BaseSession):
         method: TelegramMethod[Any],
         timeout: int | None = None,
     ) -> Any:
+        if isinstance(method, SetChatMenuButton):
+            self.menu_buttons.append((method.chat_id, method.menu_button))
+            return True
         if isinstance(method, SendMessage):
             self.sent_texts.append((method.chat_id, method.text))
             self.sent_markups.append(method.reply_markup)
@@ -354,7 +386,7 @@ async def test_settings_ui_flow_language_notifications_deadlines_courses_quiet_c
 
         tg_session.edited_texts.clear()
         await dp.feed_update(bot, _cb_update(26, user_id, "course:10"))
-        assert "Instructor: Instructor One" in tg_session.edited_texts[-1]
+        assert "<b>Instructor:</b> Instructor One" in tg_session.edited_texts[-1]
         assert "OUTCOME · ADMITTED" in tg_session.edited_texts[-1]
 
         # 9. Connection sub-screen two-step disconnect preserves UserPreferenceModel
@@ -520,7 +552,7 @@ async def test_personal_sync_respects_language_filters_muted_courses_and_quiet_h
             res2 = await sync_personal_accounts(settings, db_session_factory, bot)
             assert res2["sent"] == 2
             calls_morning = {c.kwargs["chat_id"]: c.kwargs for c in bot.send_message.call_args_list}
-            assert "Қатысу жаңартылды" in calls_morning[101]["text"]
+            assert "Қатысу деректері жаңартылды" in calls_morning[101]["text"]
             assert "Қатыспады" in calls_morning[101]["text"]
             assert "Оценка обновлена" in calls_morning[303]["text"]
 
@@ -567,3 +599,147 @@ async def test_keep_alive_uses_user_language_and_silent_mode(
     assert kwargs["disable_notification"] is True
     cb_datas = [btn.callback_data for row in kwargs["reply_markup"].inline_keyboard for btn in row]
     assert "session:refresh" in cb_datas
+
+
+@pytest.mark.asyncio
+async def test_university_map_menu_button_updates_on_start_and_language_switch(
+    sample_settings: Settings, db_session_factory
+) -> None:
+    map_url = "https://map.astanait.edu.kz/?campus=main"
+    settings = sample_settings.model_copy(
+        update={
+            "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+            "university_map_url": map_url,
+        }
+    )
+
+    tg_session = RecordingTelegramSession()
+    bot = Bot(
+        token=settings.telegram_bot_token.get_secret_value(),
+        session=tg_session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True),
+    )
+    notifier = TelegramNotifier(bot, settings.telegram_chat_id)
+    sync_service = SyncService(settings, AsyncMock(), db_session_factory, notifier)
+    dp = Dispatcher()
+    dp.include_router(create_bot_router(settings, db_session_factory, sync_service))
+
+    # Global menu button helper respects configured URL and falls back to None when empty
+    unconfigured = sample_settings.model_copy(update={"university_map_url": None})
+    assert build_university_map_menu_button(unconfigured, "ru") is None
+    await sync_university_map_menu_button(bot, None, settings, "ru")
+    assert len(tg_session.menu_buttons) == 1
+    global_chat_id, global_btn = tg_session.menu_buttons[-1]
+    assert global_chat_id is None
+    assert isinstance(global_btn, MenuButtonWebApp)
+    assert global_btn.text == "Карта университета"
+    assert global_btn.web_app.url == map_url
+
+    # /start sets per-chat menu button, and changing language updates its label
+    user_id = 888001
+    await dp.feed_update(bot, _msg_update(1, user_id, "/start"))
+    start_chat_id, start_btn = tg_session.menu_buttons[-1]
+    assert start_chat_id == user_id
+    assert isinstance(start_btn, MenuButtonWebApp)
+    assert start_btn.text == "Карта университета"
+
+    await dp.feed_update(bot, _cb_update(2, user_id, "set:lang:kk"))
+    kk_chat_id, kk_btn = tg_session.menu_buttons[-1]
+    assert kk_chat_id == user_id
+    assert isinstance(kk_btn, MenuButtonWebApp)
+    assert kk_btn.text == "Университет картасы"
+    assert kk_btn.web_app.url == map_url
+
+    await dp.feed_update(bot, _cb_update(3, user_id, "set:lang:en"))
+    en_chat_id, en_btn = tg_session.menu_buttons[-1]
+    assert en_chat_id == user_id
+    assert isinstance(en_btn, MenuButtonWebApp)
+    assert en_btn.text == "University Map"
+
+
+def test_i18n_and_menu_labels_contain_no_emojis() -> None:
+    allowed_punct = set("—–•«»×…·→‹›✓№’‘“”")
+    for key, translations in {**MENU_KEYS, **_STRINGS}.items():
+        for lang, text in translations.items():
+            disallowed = [
+                ch for ch in text if ord(ch) > 0x2000 and ch not in allowed_punct
+            ]
+            assert not disallowed, f"Unexpected symbol {disallowed!r} in {key}[{lang}]"
+
+
+def test_inline_buttons_use_semantic_telegram_styles() -> None:
+    from app.core.user_preferences import UserPreferences
+
+    prefs = UserPreferences(
+        language="ru",
+        notify_grades=True,
+        notify_new_assignments=False,
+        attendance_mode="alerts_only",
+        muted_courses={"2": "Course B"},
+        quiet_mode="silent",
+    )
+    courses = [
+        CourseDTO(id=1, name="Course A"),
+        CourseDTO(id=2, name="Course B"),
+    ]
+    markups = [
+        render_settings_main(prefs, default_tz_name="Asia/Almaty", connected=True, has_device=False, is_owner=False)[1],
+        render_settings_language(prefs)[1],
+        render_settings_notifications(prefs)[1],
+        render_settings_deadlines(prefs)[1],
+        render_settings_courses(prefs, courses, connected=True)[1],
+        render_settings_quiet(prefs, "Asia/Almaty")[1],
+        render_settings_timezone(prefs, "Asia/Almaty")[1],
+        render_settings_connection(
+            prefs,
+            moodle_base_url="https://lms.example.edu",
+            connected=True,
+            has_device=False,
+            device_api_enabled=True,
+            is_owner=False,
+        )[1],
+        render_settings_connection(
+            prefs,
+            moodle_base_url="https://lms.example.edu",
+            connected=True,
+            has_device=False,
+            device_api_enabled=True,
+            is_owner=False,
+            confirm_disconnect=True,
+        )[1],
+        build_session_expired_prompt(
+            "https://lms.example.edu",
+            has_paired_device=False,
+            device_api_enabled=True,
+            lang="ru",
+        )[1],
+        _build_courses_keyboard(courses),
+        _build_course_back_keyboard(1, lang="ru"),
+    ]
+
+    valid_styles = {None, "primary", "success", "danger"}
+    seen_styles: set[str | None] = set()
+    for markup in markups:
+        for row in markup.inline_keyboard:
+            for btn in row:
+                assert btn.style in valid_styles
+                seen_styles.add(btn.style)
+
+    assert {"primary", "success", "danger"}.issubset(seen_styles)
+
+    _, notif_kb = render_settings_notifications(prefs)
+    notif_buttons = {btn.callback_data: btn for row in notif_kb.inline_keyboard for btn in row}
+    assert notif_buttons["set:tog:grades"].style == "success"
+    assert notif_buttons["set:tog:assign"].style == "danger"
+    assert notif_buttons["set:cyc:att"].style == "primary"
+
+    _, exp_kb = build_session_expired_prompt(
+        "https://lms.example.edu",
+        has_paired_device=False,
+        device_api_enabled=True,
+        lang="ru",
+    )
+    exp_buttons = [btn for row in exp_kb.inline_keyboard for btn in row]
+    assert exp_buttons[0].style == "primary"
+    assert exp_buttons[1].style == "success"
+    assert exp_buttons[2].style == "primary"

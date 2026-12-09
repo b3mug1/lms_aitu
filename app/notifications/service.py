@@ -191,9 +191,9 @@ class SyncService:
                 and not state.error_alert_sent
             ):
                 alert_text = (
-                    "<b>Проблема подключения к Moodle</b>\n"
-                    f"Ошибок подряд: <b>{state.consecutive_errors}</b>\n"
-                    f"Причина: {format_sync_error(error_message)}"
+                    "<b>Проблема подключения к Moodle</b>\n\n"
+                    f"<b>Ошибок подряд:</b> {state.consecutive_errors}\n"
+                    f"<b>Причина:</b> {format_sync_error(error_message)}"
                 )
                 try:
                     await self._sender.send_message(alert_text)
@@ -396,7 +396,9 @@ class SyncService:
 
             if recovered_from_error:
                 try:
-                    await self._sender.send_message("<b>Подключение к Moodle восстановлено</b>")
+                    await self._sender.send_message(
+                        "<b>Подключение к Moodle восстановлено</b>\n\nМониторинг и доставка уведомлений возобновлены в штатном режиме."
+                    )
                 except Exception:
                     logger.warning("Failed to send recovery notice to Telegram")
 

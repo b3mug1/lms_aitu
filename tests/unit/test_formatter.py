@@ -134,10 +134,10 @@ def test_format_course_details_score_dots_thresholds() -> None:
     tz = ZoneInfo("Asia/Almaty")
     now = datetime(2026, 11, 17, 12, 0, tzinfo=timezone.utc)
 
-    for raw, formatted, dot in [(95.0, "95.00", "🟢"), (77.0, "77.00", "🟡"), (52.0, "52.00", "🟡"), (30.0, "30.00", "🔴")]:
+    for raw, formatted in [(95.0, "95.00"), (77.0, "77.00"), (52.0, "52.00"), (30.0, "30.00")]:
         course, assignments, grades = _course_details_dto(raw, formatted)
         msg = format_course_details(course, assignments, grades, tz, now)
-        assert f"{dot} <b>{raw:g} / 100</b>" in msg, f"{raw} should get {dot}"
+        assert f"<b>{raw:g} / 100</b>" in msg
         assert ".00" not in msg.replace(".00:00", ""), "trailing zeros should be trimmed"
 
 
@@ -174,11 +174,11 @@ def test_format_course_details_sections_and_expandable_past_block() -> None:
 
     msg = format_course_details(course, assignments, grades, tz, now)
 
-    assert "Преподаватель: Myrzakerimova Alua" in msg
+    assert "<b>Преподаватель:</b> Myrzakerimova Alua" in msg
     assert "<b>РЕГИСТР · 1</b>" in msg
     assert "<b>ОЦЕНКИ · 1</b>" in msg
     assert "Endterm" in msg and "endterm" not in msg.replace("Endterm", "")
-    assert "🟡 <b>82 / 100</b>" in msg
+    assert "<b>82 / 100</b>" in msg
     # Upcoming assignment gets compact date with weekday and countdown
     assert "через 3 д." in msg
     # Past deadlines collapse into an expandable blockquote
@@ -257,7 +257,7 @@ def test_format_course_details_outcome_not_admitted() -> None:
     ]
     msg = format_course_details(course, [], grades, tz, now)
 
-    assert "<b>ИТОГ · ⚠ НЕ ДОПУЩЕН</b>" in msg
+    assert "<b>ИТОГ · НЕ ДОПУЩЕН</b>" in msg
     assert "РК Midterm 22 &lt; 25 — летник" in msg
     assert "Набрано" not in msg  # no scholarship math when blocked
 
