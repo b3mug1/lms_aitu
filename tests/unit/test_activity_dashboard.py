@@ -202,11 +202,16 @@ async def test_dashboard_logs_requires_token_filters_and_redacts(tmp_path, sampl
             assert data["expired_users"][0]["has_device"] is True
             assert "encrypted_cookie" not in data["expired_users"][0]
             assert "device_hash" not in data["expired_users"][0]
-            assert [e["service"] for e in data["entries"]] == ["bot", "device-api", "bot"]
-            assert "secret123" not in data["entries"][2]["message"]
-            assert "MoodleSession=[redacted]" in data["entries"][2]["message"]
-            assert "secret_tok" not in data["entries"][1]["message"]
-            assert "Bearer [redacted]" in data["entries"][1]["message"]
+            startup, bot_error, api_entry, bot_entry = data["entries"]
+            assert startup["service"] == "device-api"
+            assert startup["message"] == "Moodle device API initialized"
+            assert [e["service"] for e in (bot_error, api_entry, bot_entry)] == [
+                "bot", "device-api", "bot"
+            ]
+            assert "secret123" not in bot_entry["message"]
+            assert "MoodleSession=[redacted]" in bot_entry["message"]
+            assert "secret_tok" not in api_entry["message"]
+            assert "Bearer [redacted]" in api_entry["message"]
 
             err_resp = await client.get("/admin/api/logs?service=bot&level=ERROR", headers=headers)
             assert err_resp.status_code == 200
