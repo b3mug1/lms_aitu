@@ -139,7 +139,7 @@ def build_main_menu(lang: str = "ru") -> InlineKeyboardMarkup:
         "scholarship": "primary",
         "check": "success",
     }
-    actions = ["deadlines", "courses", "grades", "scholarship", "check", "status", "profile", "settings", "request", "help"]
+    actions = ["deadlines", "courses", "grades", "scholarship", "check", "status", "settings", "request", "help"]
     rows = []
     for index in range(0, len(actions), 2):
         rows.append([
