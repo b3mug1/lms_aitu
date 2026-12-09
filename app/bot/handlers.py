@@ -696,6 +696,23 @@ def create_bot_router(
                 pass
         return True, None
 
+    async def _render_start_menu(
+        lang: str, *, is_owner: bool, connected: bool
+    ) -> tuple[str, InlineKeyboardMarkup]:
+        if not is_owner:
+            if connected:
+                return t("start_connected", lang), build_main_menu(lang)
+            return t("start_unconnected", lang, ext_url=CHROME_EXTENSION_URL), build_connect_menu(lang)
+        async with session_factory() as session:
+            repo = LMSRepository(session)
+            state = await repo.get_or_create_sync_state()
+            course_count = len(await repo.list_courses()) if state.initialized else 0
+        if state.initialized:
+            text = t("start_owner_connected", lang, count=course_count)
+        else:
+            text = t("start_owner_uninitialized", lang)
+        return text, build_main_menu(lang)
+
     @router.message(Command("start", "menu", "help"))
     @router.message(F.text.in_(menu_variants("help")))
     async def cmd_help(message: Message, *, inline: bool = False) -> None:
@@ -719,18 +736,8 @@ def create_bot_router(
                 )
                 if not inline:
                     await sync_university_map_menu_button(message.bot, message.chat.id, settings, lang)
-                if connected:
-                    await respond(
-                        message,
-                        t("start_connected", lang),
-                        reply_markup=build_main_menu(lang),
-                    )
-                else:
-                    await respond(
-                        message,
-                        t("start_unconnected", lang, ext_url=CHROME_EXTENSION_URL),
-                        reply_markup=build_connect_menu(lang),
-                    )
+                text, markup = await _render_start_menu(lang, is_owner=False, connected=connected)
+                await respond(message, text, reply_markup=markup)
                 return
             if not await _is_authorized_message(message):
                 return
@@ -743,24 +750,10 @@ def create_bot_router(
                 await sync_university_map_menu_button(
                     message.bot, message.chat.id, settings, owner_prefs.language
                 )
-            async with session_factory() as session:
-                repo = LMSRepository(session)
-                state = await repo.get_or_create_sync_state()
-                course_count = len(await repo.list_courses())
-            if state.initialized:
-                text = (
-                    "<b>Информационный портал Moodle</b>\n\n"
-                    f"Подключение к системе активно · предметов: <b>{course_count}</b>.\n"
-                    "Бот обеспечивает автоматический контроль новых заданий, сроков сдачи и выставленных оценок.\n\n"
-                    "Выберите действие в меню ниже."
-                )
-            else:
-                text = (
-                    "<b>Информационный портал Moodle</b>\n\n"
-                    "Для загрузки дисциплин и активации уведомлений выберите «Проверить Moodle».\n"
-                    "В разделе «Предметы» отображаются задания и ведомость оценок по каждому курсу."
-                )
-            await respond(message, text, reply_markup=MAIN_MENU)
+            text, markup = await _render_start_menu(
+                owner_prefs.language, is_owner=True, connected=True
+            )
+            await respond(message, text, reply_markup=markup)
             return
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
             if settings.moodle_cookie_encryption_key is None:
@@ -1044,30 +1037,15 @@ def create_bot_router(
                 user_id,
                 lambda p: replace(p, language=new_lang),
             )
-            text, markup = await _render_view("lang", updated)
+            lang = updated.language
+            connected = is_owner or await user_account_exists(session_factory, user_id)
+            text, markup = await _render_start_menu(lang, is_owner=is_owner, connected=connected)
+            await _edit_menu_screen(msg, text, markup)
+            changed = lang != prev_prefs.language
+            if msg.chat.type == "private" and changed:
+                await sync_university_map_menu_button(msg.bot, msg.chat.id, settings, lang)
             try:
-                await msg.edit_text(text, reply_markup=markup)
-            except TelegramBadRequest:
-                pass
-            if updated.language != prev_prefs.language:
-                connected = (
-                    True if is_owner else await user_account_exists(session_factory, user_id)
-                )
-                reply_kb = (
-                    build_main_menu(updated.language)
-                    if connected
-                    else build_connect_menu(updated.language)
-                )
-                if msg.chat.type == "private":
-                    await sync_university_map_menu_button(
-                        msg.bot, msg.chat.id, settings, updated.language
-                    )
-                await msg.answer(
-                    t("language_updated_reply", updated.language),
-                    reply_markup=reply_kb,
-                )
-            try:
-                await callback.answer()
+                await callback.answer(t("language_updated_toast", lang) if changed else None)
             except TelegramBadRequest:
                 pass
             return

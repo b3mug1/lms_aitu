@@ -321,10 +321,47 @@ _STRINGS: dict[str, dict[Language, str]] = {
         "ru": "<b>Некорректный формат данных</b>\n\nНекорректный формат <code>MoodleSession</code> (пробелы и кавычки не допускаются). Отправьте только значение cookie или нажмите «Отмена».",
         "en": "<b>Invalid data format</b>\n\nInvalid <code>MoodleSession</code> format (spaces and quotes are not allowed). Send only the cookie value or tap Cancel.",
     },
-    "language_updated_reply": {
-        "kk": "<b>Интерфейс тілі жаңартылды</b>\n\nТіл жаңартылды: Қазақша.",
-        "ru": "<b>Язык интерфейса обновлён</b>\n\nУстановленный язык: Русский.",
-        "en": "<b>Interface language updated</b>\n\nLanguage updated: English.",
+    "language_updated_toast": {
+        "kk": "Тіл жаңартылды: Қазақша.",
+        "ru": "Выбран русский язык.",
+        "en": "Language updated: English.",
+    },
+    "start_owner_connected": {
+        "kk": (
+            "<b>Moodle ақпараттық жүйесі</b>\n\n"
+            "Қосылым белсенді · пәндер: <b>{count}</b>.\n"
+            "Бот тапсырмаларды, тапсыру мерзімдерін және бағаларды бақылайды.\n\n"
+            "Қажетті бөлімді төмендегі мәзірден таңдаңыз."
+        ),
+        "ru": (
+            "<b>Информационный портал Moodle</b>\n\n"
+            "Подключение к системе активно · предметов: <b>{count}</b>.\n"
+            "Бот обеспечивает автоматический контроль новых заданий, сроков сдачи и выставленных оценок.\n\n"
+            "Выберите действие в меню ниже."
+        ),
+        "en": (
+            "<b>Moodle Information Portal</b>\n\n"
+            "Connection active · courses: <b>{count}</b>.\n"
+            "The bot monitors new assignments, submission deadlines, and grades.\n\n"
+            "Select an option from the menu below."
+        ),
+    },
+    "start_owner_uninitialized": {
+        "kk": (
+            "<b>Moodle ақпараттық жүйесі</b>\n\n"
+            "Пәндерді жүктеу және хабарландыруларды қосу үшін «Moodle тексеру» батырмасын басыңыз.\n"
+            "«Пәндер» бөлімінде тапсырмалар мен бағаларды көре аласыз."
+        ),
+        "ru": (
+            "<b>Информационный портал Moodle</b>\n\n"
+            "Для загрузки дисциплин и активации уведомлений выберите «Проверить Moodle».\n"
+            "В разделе «Предметы» отображаются задания и ведомость оценок по каждому курсу."
+        ),
+        "en": (
+            "<b>Moodle Information Portal</b>\n\n"
+            "Select Check Moodle to load courses and enable notifications.\n"
+            "Open Courses to see assignments and grades."
+        ),
     },
     "start_connected": {
         "kk": (

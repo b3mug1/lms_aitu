@@ -311,9 +311,10 @@ async def test_settings_ui_flow_language_notifications_deadlines_courses_quiet_c
 
         tg_session.sent_texts.clear()
         await dp.feed_update(bot, _cb_update(3, user_id, "set:lang:kk"))
-        assert "Интерфейс тілі" in tg_session.edited_texts[-1]
-        assert "Тіл жаңартылды" in tg_session.sent_texts[-1][1]
-        kb_texts = [btn.text for row in tg_session.sent_markups[-1].inline_keyboard for btn in row]
+        assert "Moodle ақпараттық жүйесі" in tg_session.edited_texts[-1]
+        assert "Тіл жаңартылды" in tg_session.callback_answers[-1]
+        assert not tg_session.sent_texts
+        kb_texts = [btn.text for row in tg_session.edited_markups[-1].inline_keyboard for btn in row]
         assert "Баптаулар" in kb_texts
         assert "Moodle қосу" in kb_texts
 
@@ -374,9 +375,12 @@ async def test_settings_ui_flow_language_notifications_deadlines_courses_quiet_c
         assert "Пәндер бойынша шәкіртақы" in tg_session.sent_texts[-1][1]
 
         # 8. Switch language to English and verify UI + menus
+        tg_session.sent_texts.clear()
         await dp.feed_update(bot, _cb_update(24, user_id, "set:lang:en"))
-        assert "Language updated: English." in tg_session.sent_texts[-1][1]
-        en_kb = [btn.text for row in tg_session.sent_markups[-1].inline_keyboard for btn in row]
+        assert "Moodle Information Portal" in tg_session.edited_texts[-1]
+        assert tg_session.callback_answers[-1] == "Language updated: English."
+        assert not tg_session.sent_texts
+        en_kb = [btn.text for row in tg_session.edited_markups[-1].inline_keyboard for btn in row]
         assert "Settings" in en_kb
         assert "Deadlines" in en_kb
 
