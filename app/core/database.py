@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
@@ -25,7 +25,20 @@ def create_engine_and_session_factory(
 ) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
     """Build async SQLAlchemy engine and session factory."""
     ensure_sqlite_parent_dir(database_url)
+    url = make_url(database_url)
     engine = create_async_engine(database_url, echo=False, future=True)
+    if url.drivername.startswith("sqlite") and url.database and url.database != ":memory:":
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _configure_sqlite_pragma(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.execute("PRAGMA busy_timeout=5000")
+            finally:
+                cursor.close()
+
     session_factory = async_sessionmaker(
         bind=engine,
         class_=AsyncSession,

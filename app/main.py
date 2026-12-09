@@ -47,9 +47,31 @@ async def _poll_loop(
         except Exception as exc:
             logger.warning("Owner Moodle sync failed during poll: %s", exc)
 
-        # 2. Perpetual keep-alive for all registered students
+        # 2. Concurrent personal account notifications (also confirms active sessions)
+        synced_user_ids: set[int] = set()
+        if bot is not None:
+            try:
+                from app.notifications.personal import sync_personal_accounts
+
+                stats = await sync_personal_accounts(
+                    settings,
+                    session_factory,
+                    bot,
+                    synced_ids_out=synced_user_ids,
+                )
+                if stats["failed"] or stats["accounts"]:
+                    logger.info("Personal account sync: %s", stats)
+            except Exception:
+                logger.exception("Personal account sync loop failed")
+
+        # 3. Keep-alive & expiry detection for accounts not refreshed in step 2
         try:
-            stats = await keep_alive_all_student_sessions(settings, session_factory, bot)
+            stats = await keep_alive_all_student_sessions(
+                settings,
+                session_factory,
+                bot,
+                skip_user_ids=synced_user_ids,
+            )
             if stats["total"] > 0:
                 logger.info(
                     "Student session keep-alive finished: total=%d, active=%d, rotated=%d, expired=%d, errors=%d",
@@ -61,16 +83,6 @@ async def _poll_loop(
                 )
         except Exception as exc:
             logger.warning("Student session keep-alive loop failed: %s", exc)
-
-        if bot is not None:
-            try:
-                from app.notifications.personal import sync_personal_accounts
-
-                stats = await sync_personal_accounts(settings, session_factory, bot)
-                if stats["failed"] or stats["accounts"]:
-                    logger.info("Personal account sync: %s", stats)
-            except Exception:
-                logger.exception("Personal account sync loop failed")
 
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=max(0, next_poll_at - monotonic()))

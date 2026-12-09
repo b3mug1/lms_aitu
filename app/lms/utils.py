@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _MOD_PATH_RE = re.compile(r"/mod/([a-z0-9_]+)/view\.php")
@@ -57,15 +57,55 @@ _DMY_DOT_RE = re.compile(
 )
 
 
+def _truncate_text(text: str, max_length: int) -> str:
+    if max_length > 0 and len(text) > max_length:
+        return text[: max_length - 1].rstrip() + "…"
+    return text
+
+
+def _collect_tag_strings(
+    node: Tag, skip_classes: frozenset[str], out: list[str]
+) -> None:
+    if skip_classes:
+        classes = node.get("class")
+        if classes and any(cls in skip_classes for cls in classes):
+            return
+    for child in node.children:
+        if type(child) is NavigableString:
+            cleaned = str(child).strip()
+            if cleaned:
+                out.append(cleaned)
+        elif isinstance(child, Tag):
+            _collect_tag_strings(child, skip_classes, out)
+
+
+def extract_tag_text(
+    tag: Tag | None,
+    *,
+    skip_classes: frozenset[str] = frozenset(),
+    max_length: int = 400,
+) -> str:
+    """Extract compact plain text from a BeautifulSoup Tag without re-parsing HTML."""
+    if tag is None:
+        return ""
+    parts: list[str] = []
+    _collect_tag_strings(tag, skip_classes, parts)
+    if not parts:
+        return ""
+    text = _WHITESPACE_RE.sub(" ", " ".join(parts)).strip()
+    return _truncate_text(text, max_length)
+
+
 def clean_html_text(raw_html: str | None, max_length: int = 400) -> str:
     """Convert HTML fragment to compact plain text."""
     if not raw_html:
         return ""
+    if "<" not in raw_html and "&" not in raw_html:
+        text = _WHITESPACE_RE.sub(" ", raw_html).strip()
+        return _truncate_text(text, max_length)
     soup = BeautifulSoup(raw_html, "html.parser")
     text = _WHITESPACE_RE.sub(" ", soup.get_text(" ", strip=True)).strip()
-    if max_length > 0 and len(text) > max_length:
-        return text[: max_length - 1].rstrip() + "…"
-    return text
+    return _truncate_text(text, max_length)
 
 
 def epoch_to_utc(timestamp: int | float | None) -> datetime | None:

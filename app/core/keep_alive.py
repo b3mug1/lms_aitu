@@ -28,7 +28,13 @@ from app.core.user_sessions import (
     decrypt_cookie,
     encrypt_cookie,
 )
-from app.lms.moodle_web import clean_html_text, get_moodle_session_cookie, is_login_page
+from app.lms.moodle_web import (
+    BorrowedAsyncTransport,
+    clean_html_text,
+    create_shared_transport,
+    get_moodle_session_cookie,
+    is_login_page,
+)
 from app.storage.models import MoodleUserAccountModel
 
 logger = logging.getLogger(__name__)
@@ -72,6 +78,7 @@ async def _touch_single_user(
     bot: Bot | None,
     semaphore: asyncio.Semaphore,
     prefs: UserPreferences | None = None,
+    http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> str:
     """
     Touch a single user's Moodle session on lms.astanait.edu.kz.
@@ -87,21 +94,24 @@ async def _touch_single_user(
         my_url = f"{settings.moodle_base_url.rstrip('/')}/my/"
         cookies = httpx.Cookies()
         cookies.set("MoodleSession", cookie, domain=httpx.URL(my_url).host, path="/")
+        client_kwargs: dict[str, object] = {
+            "cookies": cookies,
+            "timeout": settings.request_timeout_seconds,
+            "verify": settings.ssl_verify,
+            "follow_redirects": True,
+            "headers": {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/120.0.0.0 Safari/537.36"
+                ),
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            },
+        }
+        if http_transport is not None:
+            client_kwargs["transport"] = BorrowedAsyncTransport(http_transport)
         try:
-            async with httpx.AsyncClient(
-                cookies=cookies,
-                timeout=settings.request_timeout_seconds,
-                verify=settings.ssl_verify,
-                follow_redirects=True,
-                headers={
-                    "User-Agent": (
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) "
-                        "Chrome/120.0.0.0 Safari/537.36"
-                    ),
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                },
-            ) as client:
+            async with httpx.AsyncClient(**client_kwargs) as client:  # type: ignore[arg-type]
                 resp = await client.get(my_url)
                 new_cookie = resp.cookies.get("MoodleSession") or get_moodle_session_cookie(
                     client.cookies, settings.moodle_base_url
@@ -206,6 +216,8 @@ async def keep_alive_all_student_sessions(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     bot: Bot | None = None,
+    *,
+    skip_user_ids: set[int] | None = None,
 ) -> dict[str, int]:
     """
     Touch Moodle for all registered students to keep their sessions warm and active 24/7.
@@ -222,6 +234,9 @@ async def keep_alive_all_student_sessions(
         )
         accounts = list(result.scalars().all())
 
+    if skip_user_ids:
+        accounts = [acc for acc in accounts if acc.telegram_user_id not in skip_user_ids]
+
     if not accounts:
         return {"total": 0, "active": 0, "rotated": 0, "expired": 0, "errors": 0}
 
@@ -230,20 +245,25 @@ async def keep_alive_all_student_sessions(
     )
     fallback_prefs = default_preferences(settings)
     semaphore = asyncio.Semaphore(5)
-    results = await asyncio.gather(
-        *(
-            _touch_single_user(
-                settings,
-                session_factory,
-                acc,
-                bot,
-                semaphore,
-                prefs_map.get(acc.telegram_user_id, fallback_prefs),
-            )
-            for acc in accounts
-        ),
-        return_exceptions=True,
-    )
+    shared_transport = create_shared_transport(settings.ssl_verify)
+    try:
+        results = await asyncio.gather(
+            *(
+                _touch_single_user(
+                    settings,
+                    session_factory,
+                    acc,
+                    bot,
+                    semaphore,
+                    prefs_map.get(acc.telegram_user_id, fallback_prefs),
+                    http_transport=shared_transport,
+                )
+                for acc in accounts
+            ),
+            return_exceptions=True,
+        )
+    finally:
+        await shared_transport.aclose()
 
     stats = {"total": len(accounts), "active": 0, "rotated": 0, "expired": 0, "errors": 0}
     for res in results:

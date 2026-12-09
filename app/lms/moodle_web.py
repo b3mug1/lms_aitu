@@ -26,6 +26,7 @@ from app.lms.utils import (
     clean_html_text,
     epoch_to_utc,
     extract_mod_and_cmid,
+    extract_tag_text,
     is_empty_grade,
     parse_first_float,
     parse_moodle_datetime,
@@ -45,6 +46,28 @@ _BARCODE_EMAIL_RE = re.compile(r"\b(\d{4,12})@[A-Za-z0-9.-]+\b")
 _AITU_BARCODE_RE = re.compile(r"\b(\d{4,12})@astanait\.edu\.kz\b", re.IGNORECASE)
 _SUPPORTED_ACTIVITY_MODS = ("assign", "quiz", "workshop", "lesson")
 _GENERIC_HEADINGS = {"dashboard", "личный кабинет", "басты бет", "пользователь moodle"}
+_HIDDEN_TEXT_CLASSES = frozenset({"accesshide", "visually-hidden", "sr-only"})
+_GRADE_NOISE_CLASSES = frozenset(
+    {"action-menu", "moodle-actionmenu", "dropdown-menu", "visually-hidden", "sr-only", "accesshide"}
+)
+
+
+class BorrowedAsyncTransport(httpx.AsyncBaseTransport):
+    """Share an underlying httpx transport pool across isolated clients without closing it early."""
+
+    def __init__(self, transport: httpx.AsyncBaseTransport) -> None:
+        self._transport = transport
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._transport.handle_async_request(request)
+
+
+def create_shared_transport(ssl_verify: bool = True) -> httpx.AsyncHTTPTransport:
+    """Create a pooled async HTTP transport safe to share via BorrowedAsyncTransport."""
+    return httpx.AsyncHTTPTransport(
+        verify=ssl_verify,
+        limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
+    )
 
 
 def extract_sesskey(html: str) -> str | None:
@@ -264,11 +287,7 @@ def parse_course_activities_html(
             if link is not None
             else container.select_one(".instancename, .activityname")
         )
-        title_soup = BeautifulSoup(str(title_node), "html.parser") if title_node else None
-        if title_soup is not None:
-            for hidden in title_soup.select(".accesshide, .visually-hidden, .sr-only"):
-                hidden.decompose()
-        title = clean_html_text(str(title_soup), max_length=200) if title_soup else ""
+        title = extract_tag_text(title_node, skip_classes=_HIDDEN_TEXT_CLASSES, max_length=200)
         if not title:
             continue
 
@@ -277,7 +296,7 @@ def parse_course_activities_html(
             ".activity-availability.availabilityinfo, [data-region='availabilityinfo']"
         )
         if availability is not None:
-            availability_text = clean_html_text(str(availability), max_length=500).casefold()
+            availability_text = extract_tag_text(availability, max_length=500).casefold()
             lock_icon = availability.select_one(".fa-lock, .icon-lock") is not None
             if lock_icon or "not available" in availability_text or "недоступ" in availability_text:
                 if unavailable_ids is not None:
@@ -454,13 +473,11 @@ def parse_gradebook_html(
             continue
 
         header_el = item_cell.select_one(".gradeitemheader, .rowtitle")
-        if header_el is not None:
-            item_cell_clean = BeautifulSoup(str(header_el), "html.parser")
-        else:
-            item_cell_clean = BeautifulSoup(str(item_cell), "html.parser")
-        for hidden in item_cell_clean.select(".accesshide, .sr-only, .visually-hidden"):
-            hidden.decompose()
-        item_name = clean_html_text(str(item_cell_clean), max_length=200)
+        item_name = extract_tag_text(
+            header_el if header_el is not None else item_cell,
+            skip_classes=_HIDDEN_TEXT_CLASSES,
+            max_length=200,
+        )
         if not item_name:
             continue
         if item_name.lower() in {
@@ -471,12 +488,11 @@ def parse_gradebook_html(
         }:
             continue
 
-        grade_cell_clean = BeautifulSoup(str(grade_cell), "html.parser")
-        for noise in grade_cell_clean.select(
-            ".action-menu, .moodle-actionmenu, .dropdown-menu, .visually-hidden, .sr-only, .accesshide"
-        ):
-            noise.decompose()
-        grade_text = clean_html_text(str(grade_cell_clean), max_length=64)
+        grade_text = extract_tag_text(
+            grade_cell,
+            skip_classes=_GRADE_NOISE_CLASSES,
+            max_length=64,
+        )
         if is_empty_grade(grade_text):
             continue
 
@@ -537,7 +553,7 @@ def parse_course_attendance_links_html(
             ".activity-availability.availabilityinfo, [data-region='availabilityinfo']"
         )
         if availability is not None:
-            availability_text = clean_html_text(str(availability), max_length=500).casefold()
+            availability_text = extract_tag_text(availability, max_length=500).casefold()
             lock_icon = availability.select_one(".fa-lock, .icon-lock") is not None
             if lock_icon or "not available" in availability_text or "недоступ" in availability_text:
                 continue
@@ -549,10 +565,7 @@ def parse_course_attendance_links_html(
         if mod_type != "attendance" or not cmid or not cmid.isascii() or not cmid.isdecimal():
             continue
         title_node = link.select_one(".instancename, .activityname") or link
-        title_soup = BeautifulSoup(str(title_node), "html.parser")
-        for hidden in title_soup.select(".accesshide, .visually-hidden, .sr-only"):
-            hidden.decompose()
-        title = clean_html_text(str(title_soup), max_length=200) or "Attendance"
+        title = extract_tag_text(title_node, skip_classes=_HIDDEN_TEXT_CLASSES, max_length=200) or "Attendance"
         found.setdefault(cmid, (cmid, title, f"{base_url}/mod/attendance/view.php?id={cmid}"))
 
     if not found:
@@ -563,10 +576,7 @@ def parse_course_attendance_links_html(
             mod_type, cmid = extract_mod_and_cmid(full_url)
             if mod_type != "attendance" or not cmid or not cmid.isascii() or not cmid.isdecimal():
                 continue
-            title_soup = BeautifulSoup(str(link), "html.parser")
-            for hidden in title_soup.select(".accesshide, .visually-hidden, .sr-only"):
-                hidden.decompose()
-            title = clean_html_text(str(title_soup), max_length=200) or "Attendance"
+            title = extract_tag_text(link, skip_classes=_HIDDEN_TEXT_CLASSES, max_length=200) or "Attendance"
             found.setdefault(cmid, (cmid, title, f"{base_url}/mod/attendance/view.php?id={cmid}"))
 
     return list(found.values())
@@ -695,24 +705,31 @@ class MoodleWebClient:
         self,
         settings: Settings,
         http_client: httpx.AsyncClient | None = None,
+        http_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._settings = settings
         self._base_url = settings.moodle_base_url
         self._owns_client = http_client is None
-        self._client = http_client or httpx.AsyncClient(
-            base_url=self._base_url,
-            timeout=settings.request_timeout_seconds,
-            verify=settings.ssl_verify,
-            follow_redirects=True,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/131.0.0.0 Safari/537.36"
-                ),
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
-        )
+        if http_client is not None:
+            self._client = http_client
+        else:
+            client_kwargs: dict[str, Any] = {
+                "base_url": self._base_url,
+                "timeout": settings.request_timeout_seconds,
+                "verify": settings.ssl_verify,
+                "follow_redirects": True,
+                "headers": {
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/131.0.0.0 Safari/537.36"
+                    ),
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                },
+            }
+            if http_transport is not None:
+                client_kwargs["transport"] = BorrowedAsyncTransport(http_transport)
+            self._client = httpx.AsyncClient(**client_kwargs)
         if settings.moodle_session_cookie:
             self.update_session_cookie(settings.moodle_session_cookie.get_secret_value())
 
@@ -845,13 +862,18 @@ class MoodleWebClient:
             return data[0].get("data")
         return None
 
-    async def fetch_snapshot(self, *, reauthenticate: bool = True) -> LMSSnapshot:
+    async def fetch_snapshot(
+        self,
+        *,
+        reauthenticate: bool = True,
+        include_profile: bool = True,
+    ) -> LMSSnapshot:
         now = datetime.now(timezone.utc)
         my_html, sesskey = await self._ensure_authenticated_dashboard(reauthenticate=reauthenticate)
 
         soup = BeautifulSoup(my_html, "html.parser")
         user_el = soup.select_one(".usermenu .usertext, .userbutton .usertext, .usertext")
-        user_fullname = clean_html_text(str(user_el), 100) if user_el else ""
+        user_fullname = extract_tag_text(user_el, max_length=100) if user_el else ""
 
         course_map: dict[int, CourseDTO] = {}
         for course in parse_courses_from_html(my_html, self._base_url):
@@ -901,16 +923,26 @@ class MoodleWebClient:
         courses = sorted(course_map.values(), key=lambda c: c.name.lower())
         course_files: dict[int, list[CourseFileDTO]] = {}
         unavailable_assignment_ids: set[str] = set()
-        (profile_fullname, user_group, user_barcode), grades = await asyncio.gather(
-            self._scrape_user_profile(my_html, courses),
-            self._scrape_courses_and_grades(
+        if include_profile:
+            (profile_fullname, user_group, user_barcode), grades = await asyncio.gather(
+                self._scrape_user_profile(my_html, courses),
+                self._scrape_courses_and_grades(
+                    courses=courses,
+                    assignments_by_id=assignments_by_id,
+                    now=now,
+                    course_files=course_files,
+                    unavailable_assignment_ids=unavailable_assignment_ids,
+                ),
+            )
+        else:
+            profile_fullname, user_group, user_barcode = "", "", ""
+            grades = await self._scrape_courses_and_grades(
                 courses=courses,
                 assignments_by_id=assignments_by_id,
                 now=now,
                 course_files=course_files,
                 unavailable_assignment_ids=unavailable_assignment_ids,
-            ),
-        )
+            )
 
         return LMSSnapshot(
             fetched_at=now,

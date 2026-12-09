@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 from html import escape
 from time import monotonic
 
@@ -42,6 +41,11 @@ from app.core.moodle_devices import (
     create_pairing_code,
     has_paired_device,
     save_pairing_message_id,
+)
+from app.core.snapshot_cache import (
+    get_cached_snapshot,
+    invalidate_user_snapshots,
+    set_cached_snapshot,
 )
 from app.core.user_preferences import (
     LOOKAHEAD_DAY_CHOICES,
@@ -169,25 +173,12 @@ def build_connect_menu(lang: str = "ru") -> ReplyKeyboardMarkup:
 MAIN_MENU = build_main_menu("ru")
 CONNECT_MENU = build_connect_menu("ru")
 
-_SNAPSHOT_TTL_SECONDS = 60
-_MAX_CACHED_SNAPSHOTS = 128
 _PERSONAL_CHECK_COOLDOWN_SECONDS = 30.0
 _PERSONAL_CONNECT_COOLDOWN_SECONDS = 10.0
 _AWAITING_COOKIE_TTL_SECONDS = 1800.0
-_snapshot_cache: dict[tuple[str, int, str], tuple[float, LMSSnapshot]] = {}
 _personal_check_timestamps: dict[tuple[str, int], float] = {}
 _personal_connect_timestamps: dict[tuple[str, int], float] = {}
 _awaiting_session_refresh: dict[tuple[str, int], float] = {}
-
-
-def _cached_snapshot_key(database_url: str, user_id: int, cookie: str) -> tuple[str, int, str]:
-    return database_url, user_id, sha256(cookie.encode("utf-8")).hexdigest()
-
-
-def _invalidate_user_snapshot(database_url: str, user_id: int) -> None:
-    for key in list(_snapshot_cache):
-        if key[0] == database_url and key[1] == user_id:
-            _snapshot_cache.pop(key, None)
 
 
 async def _reply_chunked(
@@ -319,11 +310,9 @@ def create_bot_router(
         cookie = await load_user_cookie(settings, session_factory, user_id)
         if cookie is None:
             return []
-        cached = _snapshot_cache.get(
-            _cached_snapshot_key(settings.database_url, user_id, cookie)
-        )
-        if cached is not None and cached[0] > monotonic():
-            return cached[1].courses
+        cached = get_cached_snapshot(settings.database_url, user_id, cookie)
+        if cached is not None:
+            return cached.courses
         try:
             snap = await _fetch_user_snapshot(user_id, cookie)
             return snap.courses
@@ -432,11 +421,8 @@ def create_bot_router(
             await message.answer(t("session_save_failed", lang))
             return False
         _clear_awaiting_cookie(user_id)
-        _invalidate_user_snapshot(settings.database_url, user_id)
-        _snapshot_cache[_cached_snapshot_key(settings.database_url, user_id, cookie_value)] = (
-            monotonic() + _SNAPSHOT_TTL_SECONDS,
-            snapshot,
-        )
+        invalidate_user_snapshots(settings.database_url, user_id)
+        set_cached_snapshot(settings.database_url, user_id, cookie_value, snapshot)
 
         title = (
             t("session_updated_title", lang)
@@ -533,15 +519,12 @@ def create_bot_router(
             await client.close()
 
     async def _fetch_user_snapshot(user_id: int, cookie: str, *, refresh: bool = False) -> LMSSnapshot:
-        key = _cached_snapshot_key(settings.database_url, user_id, cookie)
-        cached = _snapshot_cache.get(key)
-        if not refresh and cached is not None and cached[0] > monotonic():
-            return cached[1]
+        if not refresh:
+            cached = get_cached_snapshot(settings.database_url, user_id, cookie)
+            if cached is not None:
+                return cached
         snapshot = await _fetch_snapshot(cookie)
-        if len(_snapshot_cache) >= _MAX_CACHED_SNAPSHOTS:
-            oldest_key = min(_snapshot_cache, key=lambda item: _snapshot_cache[item][0])
-            _snapshot_cache.pop(oldest_key, None)
-        _snapshot_cache[key] = (monotonic() + _SNAPSHOT_TTL_SECONDS, snapshot)
+        set_cached_snapshot(settings.database_url, user_id, cookie, snapshot)
         return snapshot
 
     async def _personal_snapshot(
@@ -835,7 +818,7 @@ def create_bot_router(
         prefs = await _get_prefs(message.from_user.id)
         lang = prefs.language
         removed = await delete_user_account(session_factory, message.from_user.id)
-        _invalidate_user_snapshot(settings.database_url, message.from_user.id)
+        invalidate_user_snapshots(settings.database_url, message.from_user.id)
         _personal_check_timestamps.pop((settings.database_url, message.from_user.id), None)
         _personal_connect_timestamps.pop((settings.database_url, message.from_user.id), None)
         await message.answer(
@@ -1237,7 +1220,7 @@ def create_bot_router(
             if arg == "disc_ok":
                 _clear_awaiting_cookie(user_id)
                 removed = await delete_user_account(session_factory, user_id)
-                _invalidate_user_snapshot(settings.database_url, user_id)
+                invalidate_user_snapshots(settings.database_url, user_id)
                 _personal_check_timestamps.pop((settings.database_url, user_id), None)
                 _personal_connect_timestamps.pop((settings.database_url, user_id), None)
                 text, markup = await _render_view("conn", prefs_now)
