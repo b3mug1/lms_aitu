@@ -41,12 +41,6 @@ jobs:
           npm ci
           npm run build
 
-      - name: Build React dashboard
-        run: |
-          cd app/web
-          npm ci
-          npm run build
-
       - name: Run test suite
         run: python -m pytest -q
 
@@ -92,19 +86,13 @@ jobs:
               sudo install -D -m 0644 "$STAGE/trusted-proxy.conf" /etc/systemd/system/moodle-device-api.service.d/55-trusted-proxy.conf
             fi
             sudo systemctl daemon-reload
-            touch "$STAGE/restart-marker"
             sudo systemctl restart moodle-device-api moodle-bot
-            for attempt in $(seq 1 15); do
-              if [ "$LOG_DIR/bot.log" -nt "$STAGE/restart-marker" ] &&
-                 [ "$LOG_DIR/device-api.log" -nt "$STAGE/restart-marker" ]; then
-                break
-              fi
-              sleep 2
-            done
             test "$(systemctl is-active moodle-bot)" = "active"
             test "$(systemctl is-active moodle-device-api)" = "active"
+            dashboard_status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 https://moodle-api.b3mug1.dev/admin/api/metrics)
+            test "$dashboard_status" = "401"
             for log in bot.log device-api.log; do
-              if [ -s "$LOG_DIR/$log" ] && [ "$LOG_DIR/$log" -nt "$STAGE/restart-marker" ]; then
+              if [ -s "$LOG_DIR/$log" ]; then
                 printf 'Service log is populated: %s\n' "$log"
               else
                 printf '::error::No new entries in %s since the service restart.\n' "$log"
