@@ -66,18 +66,22 @@ function Dashboard() {
   const [service, setService] = useState("all");
   const [level, setLevel] = useState("ALL");
   const [feedback, setFeedback] = useState("");
+  const [requests, setRequests] = useState([]);
+  const [requestStatus, setRequestStatus] = useState("new");
 
   const load = useCallback(async (key = token) => {
     const params = new URLSearchParams({ service, level, limit: "150" });
-    const [metrics, logs, users, activity] = await Promise.all([
+    const [metrics, logs, users, activity, feedbackData] = await Promise.all([
       api("/admin/api/metrics", key),
       api(`/admin/api/logs?${params}`, key),
       api("/admin/api/users", key),
       api("/admin/api/activity?hours=168", key),
+      api(`/admin/api/feedback?status=${requestStatus}&limit=100`, key),
     ]);
     setData({ metrics, logs, users, activity });
+    setRequests(feedbackData.requests);
     setError("");
-  }, [token, service, level]);
+  }, [token, service, level, requestStatus]);
 
   useEffect(() => {
     if (!token) return undefined;
@@ -106,6 +110,14 @@ function Dashboard() {
       });
       setFeedback(`Отправлено ${result.sent} из ${result.targeted}`);
     } catch (err) { setFeedback(err.message); }
+  }
+  async function updateRequest(id, status) {
+    await api(`/admin/api/feedback/${id}`, token, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    await load();
   }
   const users = data?.users.users || [];
   const shownUsers = users.filter((user) => `${user.fullname || ""} ${user.group || ""} ${user.telegram_user_id}`.toLowerCase().includes(filter.toLowerCase()));
@@ -138,6 +150,9 @@ function Dashboard() {
     <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">АККАУНТЫ · {users.length}</span><h2>Студенты</h2></div><div className="user-actions"><input className="search" placeholder="Поиск по имени, группе, Telegram ID" value={filter} onChange={(event) => setFilter(event.target.value)} />{expired > 0 && <button className="button button-primary" onClick={() => remind()}>Напомнить всем · {expired}</button>}</div></div>
       {feedback && <div className="feedback">{feedback}</div>}
       <div className="table-wrap"><table><thead><tr><th>СТУДЕНТ</th><th>TELEGRAM</th><th>MOODLE</th><th>УСТРОЙСТВО</th><th>СЕССИЯ</th><th>АКТИВНОСТЬ</th><th /></tr></thead><tbody>{shownUsers.map((user) => <tr key={user.telegram_user_id}><td><strong>{user.fullname || "Студент"}</strong><small>{user.group || "Группа не указана"}</small></td><td className="mono">{user.telegram_user_id}</td><td className="mono">{user.moodle_user_id || "—"}</td><td><span className={`tag ${user.has_device ? "tag-green" : ""}`}>{user.has_device ? "РАСШИРЕНИЕ" : "РУЧНОЕ"}</span></td><td><span className={`tag ${user.session_expired ? "tag-red" : "tag-green"}`}>{user.session_expired ? "ИСТЕКЛА" : "АКТИВНА"}</span></td><td>{fmtDate(user.last_activity_at)}</td><td>{user.session_expired && <button className="button button-quiet" onClick={() => remind(user.telegram_user_id)}>Напомнить</button>}</td></tr>)}</tbody></table>{shownUsers.length === 0 && <div className="empty">Подключённых аккаунтов пока нет.</div>}</div>
+    </section>
+    <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">ОБРАТНАЯ СВЯЗЬ · {requests.length}</span><h2>Заявки студентов</h2></div><select value={requestStatus} onChange={(event) => setRequestStatus(event.target.value)}><option value="new">Новые</option><option value="in_progress">В работе</option><option value="resolved">Решённые</option><option value="all">Все</option></select></div>
+      <div className="feedback-list">{requests.map((item) => <article className="request-card" key={item.id}><div className="request-meta"><span className={`tag tag-${item.category}`}>{item.category === "suggestion" ? "ПРЕДЛОЖЕНИЕ" : item.category === "complaint" ? "ЖАЛОБА" : "ДРУГОЕ"}</span><strong>{item.fullname || item.username || `Telegram ${item.telegram_user_id}`}</strong><span className="mono">{item.telegram_user_id}</span><time>{fmtDate(item.created_at)}</time></div><p className="request-message">{item.message}</p><div className="request-actions"><span className="tag">{item.status === "new" ? "НОВАЯ" : item.status === "in_progress" ? "В РАБОТЕ" : "РЕШЕНА"}</span>{item.status !== "resolved" && <button className="button button-quiet" onClick={() => updateRequest(item.id, item.status === "new" ? "in_progress" : "resolved")}>{item.status === "new" ? "Взять в работу" : "Отметить решённой"}</button>}</div></article>)}{requests.length === 0 && <div className="empty">Заявок в этой категории пока нет.</div>}</div>
     </section>
     <section className="panel logs-panel"><div className="section-heading"><div><span className="eyebrow">ПОСЛЕДНИЕ СОБЫТИЯ</span><h2>Журнал сервисов</h2></div><div className="log-filters"><select value={service} onChange={(event) => setService(event.target.value)}><option value="all">Все сервисы</option><option value="bot">Бот</option><option value="device-api">Device API</option></select><select value={level} onChange={(event) => setLevel(event.target.value)}><option value="ALL">Все уровни</option><option value="WARNING">Предупреждения</option><option value="ERROR">Ошибки</option></select></div></div>
       <div className="logs">{logs.filter((entry) => !filter || entry.message.toLowerCase().includes(filter.toLowerCase())).map((entry, index) => <div className="log-row" key={index}><time>{fmtTime(entry.timestamp)}</time><span className={`level level-${entry.level.toLowerCase()}`}>{entry.level}</span><span className="log-service">{entry.service}</span><span className="log-message">{entry.message}</span></div>)}</div>

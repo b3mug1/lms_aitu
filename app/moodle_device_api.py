@@ -40,6 +40,7 @@ from app.storage.models import (
     MoodleDeviceModel,
     MoodleUserAccountModel,
     TelegramActivityEventModel,
+    FeedbackRequestModel,
     PersonalSyncStateModel,
     SyncStateModel,
     TelegramUserActivityModel,
@@ -136,6 +137,10 @@ class SessionUpdate(BaseModel):
 
 class NotifyExpiredRequest(BaseModel):
     telegram_user_id: int | None = None
+
+
+class FeedbackStatusUpdate(BaseModel):
+    status: Literal["new", "in_progress", "resolved"]
 
 
 async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, str]:
@@ -458,6 +463,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for index in range(hours)
         ]
         return JSONResponse({"buckets": buckets, "updated_at": now.isoformat()}, headers={"Cache-Control": "no-store"})
+
+    @api.get("/admin/api/feedback", include_in_schema=False)
+    async def dashboard_feedback(
+        authorization: Annotated[str | None, Header()] = None,
+        status: Annotated[Literal["all", "new", "in_progress", "resolved"], Query()] = "all",
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        stmt = select(FeedbackRequestModel).order_by(FeedbackRequestModel.created_at.desc()).limit(limit)
+        if status != "all":
+            stmt = stmt.where(FeedbackRequestModel.status == status)
+        async with factory() as session:
+            items = (await session.scalars(stmt)).all()
+        return JSONResponse({
+            "requests": [{
+                "id": item.id,
+                "telegram_user_id": item.telegram_user_id,
+                "username": item.username,
+                "fullname": item.fullname,
+                "category": item.category,
+                "message": item.message,
+                "status": item.status,
+                "created_at": as_utc(item.created_at).isoformat(),
+                "updated_at": as_utc(item.updated_at).isoformat(),
+            } for item in items],
+        }, headers={"Cache-Control": "no-store"})
+
+    @api.patch("/admin/api/feedback/{request_id}", include_in_schema=False)
+    async def dashboard_update_feedback(
+        request_id: int,
+        payload: FeedbackStatusUpdate,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        async with factory.begin() as session:
+            result = await session.execute(
+                update(FeedbackRequestModel)
+                .where(FeedbackRequestModel.id == request_id)
+                .values(status=payload.status, updated_at=datetime.now(timezone.utc))
+            )
+            if result.rowcount != 1:
+                raise HTTPException(404, "Request not found")
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
     @api.get("/admin/api/logs", include_in_schema=False)
     async def dashboard_logs(

@@ -18,6 +18,7 @@ from app.bot.sender import TelegramNotifier
 from app.core.config import Settings
 from app.lms.base import AssignmentDTO, CourseDTO, GradeDTO, LMSSnapshot
 from app.notifications.service import SyncService
+from app.storage.models import FeedbackRequestModel
 
 
 class RecordingTelegramSession(BaseSession):
@@ -117,6 +118,19 @@ def _make_callback_update(update_id: int, chat_id: int, data: str) -> Update:
                 chat=Chat(id=chat_id, type="private"),
                 text="Выберите предмет",
             ),
+        ),
+    )
+
+
+def _make_text_update(update_id: int, user_id: int, text: str) -> Update:
+    return Update(
+        update_id=update_id,
+        message=Message(
+            message_id=update_id,
+            date=datetime.now(timezone.utc),
+            chat=Chat(id=user_id, type="private"),
+            from_user=User(id=user_id, is_bot=False, first_name="Student", username="student"),
+            text=text,
         ),
     )
 
@@ -313,4 +327,35 @@ async def test_bot_commands_and_chat_authorization(
     assert tg_session.deleted_message_ids == [14, 16]
     assert any("Сессия Moodle обновлена" in text for _, text in tg_session.sent_texts)
 
+    await bot.session.close()
+
+
+@pytest.mark.asyncio
+async def test_feedback_flow_saves_submission_for_admin_dashboard(sample_settings, db_session_factory):
+    tg_session = RecordingTelegramSession()
+    bot = Bot(
+        token=sample_settings.telegram_bot_token.get_secret_value(),
+        session=tg_session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    sync_service = SyncService(sample_settings, StaticLMS(LMSSnapshot(fetched_at=datetime.now(timezone.utc), mode="cookie")), db_session_factory, TelegramNotifier(bot, sample_settings.telegram_chat_id))
+    dispatcher = Dispatcher()
+    dispatcher.include_router(create_bot_router(sample_settings, db_session_factory, sync_service))
+
+    user_id = 81234
+    await dispatcher.feed_update(bot, _make_text_update(1, user_id, "/feedback"))
+    callbacks = [button.callback_data for row in tg_session.sent_markups[-1].inline_keyboard for button in row]
+    assert "feedback:type:complaint" in callbacks
+
+    await dispatcher.feed_update(bot, _make_callback_update(2, user_id, "feedback:type:complaint"))
+    await dispatcher.feed_update(bot, _make_text_update(3, user_id, "Не приходят уведомления о дедлайне"))
+
+    async with db_session_factory() as session:
+        request = await session.get(FeedbackRequestModel, 1)
+        assert request is not None
+        assert request.telegram_user_id == user_id
+        assert request.category == "complaint"
+        assert request.message == "Не приходят уведомления о дедлайне"
+        assert request.status == "new"
+    assert "Заявка отправлена" in tg_session.sent_texts[-1][1]
     await bot.session.close()

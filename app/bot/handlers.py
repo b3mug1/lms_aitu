@@ -95,7 +95,7 @@ from app.scholarship import (
     format_manual_full_grade,
     format_manual_scholarship,
 )
-from app.storage.models import CourseModel, as_utc
+from app.storage.models import CourseModel, FeedbackRequestModel, as_utc
 from app.storage.repository import LMSRepository
 
 BOT_COMMANDS = [
@@ -110,6 +110,7 @@ BOT_COMMANDS = [
     BotCommand(command="deadlines", description="Ближайшие сроки сдачи"),
     BotCommand(command="scholarship", description="Расчёт стипендии"),
     BotCommand(command="status", description="Состояние Moodle"),
+    BotCommand(command="feedback", description="Отправить предложение или жалобу"),
     BotCommand(command="settings", description="Настройки бота"),
     BotCommand(command="help", description="Помощь"),
     BotCommand(command="disconnect", description="Отключить Moodle"),
@@ -138,7 +139,7 @@ def build_main_menu(lang: str = "ru") -> InlineKeyboardMarkup:
         "scholarship": "primary",
         "check": "success",
     }
-    actions = ["deadlines", "courses", "grades", "scholarship", "check", "status", "profile", "settings", "help"]
+    actions = ["deadlines", "courses", "grades", "scholarship", "check", "status", "profile", "settings", "request", "help"]
     rows = []
     for index in range(0, len(actions), 2):
         rows.append([
@@ -183,6 +184,8 @@ _MENU_PROGRESS_TIMEOUT_SECONDS = 4.0
 _personal_check_timestamps: dict[tuple[str, int], float] = {}
 _personal_connect_timestamps: dict[tuple[str, int], float] = {}
 _awaiting_session_refresh: dict[tuple[str, int], float] = {}
+_pending_feedback: dict[tuple[str, int], tuple[str, float]] = {}
+_feedback_submission_times: dict[tuple[str, int], list[float]] = {}
 
 
 async def _reply_chunked(
@@ -917,6 +920,10 @@ def create_bot_router(
             return
         prefs = await _get_prefs(message.from_user.id)
         lang = prefs.language
+        feedback_key = (settings.database_url, message.from_user.id)
+        if _pending_feedback.pop(feedback_key, None):
+            await message.answer(t("feedback_cancelled", lang), reply_markup=build_main_menu(lang))
+            return
         if _is_awaiting_cookie(message.from_user.id):
             _clear_awaiting_cookie(message.from_user.id)
             connected = await user_account_exists(session_factory, message.from_user.id)
@@ -2108,6 +2115,50 @@ def create_bot_router(
             format_sync_status(state, prefs.tz_info(settings.tz_info), lang=lang)
         )
 
+    async def begin_feedback(message: Message) -> None:
+        if message.chat.type != "private" or message.from_user is None:
+            await message.answer(t("use_private_chat", "ru"))
+            return
+        prefs = await _get_prefs(message.from_user.id)
+        lang = prefs.language
+        await message.answer(
+            t("feedback_choose_type", lang),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [
+                    InlineKeyboardButton(text=t("feedback_suggestion", lang), callback_data="feedback:type:suggestion", style="success"),
+                    InlineKeyboardButton(text=t("feedback_complaint", lang), callback_data="feedback:type:complaint", style="primary"),
+                ],
+                [InlineKeyboardButton(text=t("feedback_other", lang), callback_data="feedback:type:other")],
+                [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="feedback:cancel")],
+            ]),
+        )
+
+    @router.message(Command("feedback"))
+    async def cmd_feedback(message: Message) -> None:
+        await begin_feedback(message)
+
+    @router.callback_query(F.data.startswith("feedback:"))
+    async def feedback_callback(callback: CallbackQuery) -> None:
+        msg = callback.message
+        if not isinstance(msg, Message) or msg.chat.type != "private":
+            await callback.answer()
+            return
+        key = (settings.database_url, callback.from_user.id)
+        action = (callback.data or "").split(":")
+        if len(action) == 3 and action[1] == "type" and action[2] in {"suggestion", "complaint", "other"}:
+            _pending_feedback[key] = (action[2], monotonic() + 900)
+            prefs = await _get_prefs(callback.from_user.id)
+            await msg.edit_text(t("feedback_enter_text", prefs.language))
+            await callback.answer()
+            return
+        if len(action) == 2 and action[1] == "cancel":
+            _pending_feedback.pop(key, None)
+            prefs = await _get_prefs(callback.from_user.id)
+            await msg.edit_text(t("feedback_cancelled", prefs.language))
+            await callback.answer()
+            return
+        await callback.answer()
+
     @router.callback_query(F.data.startswith("menu:"))
     async def main_menu_callback(callback: CallbackQuery) -> None:
         finished = asyncio.Event()
@@ -2167,6 +2218,8 @@ def create_bot_router(
             await cmd_connect(actor_msg, inline=True)
         elif action == "connect_device":
             await cmd_connect_device(actor_msg, inline=True)
+        elif action == "request":
+            await begin_feedback(actor_msg)
         elif action == "help":
             await cmd_help(actor_msg, inline=True)
 
@@ -2176,6 +2229,41 @@ def create_bot_router(
             message.from_user.id if message.from_user else message.chat.id
         )
         lang = prefs.language
+        if message.chat.type == "private" and message.from_user is not None:
+            feedback_key = (settings.database_url, message.from_user.id)
+            pending = _pending_feedback.get(feedback_key)
+            if pending is not None:
+                category, expires_at = pending
+                if expires_at <= monotonic():
+                    _pending_feedback.pop(feedback_key, None)
+                    await message.answer(t("feedback_expired", lang), reply_markup=build_main_menu(lang))
+                    return
+                body = (message.text or "").strip()
+                if not body or len(body) > 4000:
+                    await message.answer(t("feedback_invalid_length", lang))
+                    return
+                submitted_at = monotonic()
+                recent = [stamp for stamp in _feedback_submission_times.get(feedback_key, []) if submitted_at - stamp < 3600]
+                if len(recent) >= 3:
+                    _feedback_submission_times[feedback_key] = recent
+                    _pending_feedback.pop(feedback_key, None)
+                    await message.answer(t("feedback_rate_limited", lang), reply_markup=build_main_menu(lang))
+                    return
+                async with session_factory() as session:
+                    session.add(FeedbackRequestModel(
+                        telegram_user_id=message.from_user.id,
+                        username=(message.from_user.username or "")[:64] or None,
+                        fullname=message.from_user.full_name[:255],
+                        category=category,
+                        message=body,
+                        status="new",
+                    ))
+                    await session.commit()
+                recent.append(submitted_at)
+                _feedback_submission_times[feedback_key] = recent
+                _pending_feedback.pop(feedback_key, None)
+                await message.answer(t("feedback_received", lang), reply_markup=build_main_menu(lang))
+                return
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
             if message.from_user is not None and _is_awaiting_cookie(message.from_user.id):
                 await _handle_awaited_cookie_message(message)

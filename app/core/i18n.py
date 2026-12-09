@@ -18,6 +18,11 @@ MENU_KEYS: dict[str, dict[Language, str]] = {
         "ru": "Подключить расширение",
         "en": "Connect extension",
     },
+    "request": {
+        "kk": "Ұсыныс немесе шағым",
+        "ru": "Заявка / отзыв",
+        "en": "Send feedback",
+    },
     "disconnect": {"kk": "Moodle өшіру", "ru": "Отключить Moodle", "en": "Disconnect Moodle"},
 }
 
@@ -31,6 +36,24 @@ def menu_variants(key: str) -> tuple[str, ...]:
 
 
 _STRINGS: dict[str, dict[Language, str]] = {
+    "feedback_choose_type": {
+        "kk": "Өтініш түрін таңдаңыз.",
+        "ru": "Выберите тип заявки.",
+        "en": "Choose a request type.",
+    },
+    "feedback_suggestion": {"kk": "Ұсыныс", "ru": "Предложение", "en": "Suggestion"},
+    "feedback_complaint": {"kk": "Шағым", "ru": "Жалоба", "en": "Complaint"},
+    "feedback_other": {"kk": "Басқа", "ru": "Другое", "en": "Other"},
+    "feedback_enter_text": {
+        "kk": "Хабарламаңызды бір хабарламамен жіберіңіз. Бас тарту үшін /cancel жазыңыз.",
+        "ru": "Напишите сообщение одним сообщением. Чтобы отменить, отправьте /cancel.",
+        "en": "Send your message in one message. Send /cancel to stop.",
+    },
+    "feedback_cancelled": {"kk": "Өтініш тоқтатылды.", "ru": "Создание заявки отменено.", "en": "Request cancelled."},
+    "feedback_expired": {"kk": "Өтініш жасау уақыты аяқталды. Қайта бастаңыз.", "ru": "Время на отправку заявки истекло. Начните заново.", "en": "The request timed out. Start again."},
+    "feedback_invalid_length": {"kk": "Хабарлама 1-ден 4000 таңбаға дейін болуы керек.", "ru": "Сообщение должно содержать от 1 до 4000 символов.", "en": "Message must contain 1 to 4000 characters."},
+    "feedback_rate_limited": {"kk": "Бір сағаттағы өтініштер шегіне жеттіңіз. Кейінірек қайталаңыз.", "ru": "Лимит заявок за час исчерпан. Попробуйте позже.", "en": "Hourly request limit reached. Try again later."},
+    "feedback_received": {"kk": "Рақмет! Өтініш әкімші панеліне жіберілді.", "ru": "Спасибо! Заявка отправлена в панель администратора.", "en": "Thanks! Your request was sent to the admin dashboard."},
     "menu_btn_map": {
         "kk": "Карта",
         "ru": "Карта",

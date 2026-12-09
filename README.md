@@ -75,6 +75,7 @@ For a headless server, run `scripts/install_auto_refresher.ps1` on the Windows P
 - `/settings` — язык, уведомления и подключение к Moodle
 - `/setcookie <MoodleSession>` — обновить cookie сессии при входе через OpenID Connect без перезапуска
 - `/status` — статус синхронизации и активный режим
+- `/feedback` — отправить предложение, жалобу или другое сообщение администратору
 - `/help` — список команд
 
 При настройке `UNIVERSITY_MAP_URL` бот добавляет отдельную кнопку «Карта» для открытия карты университета.
@@ -179,6 +180,11 @@ write their own rotating log files, `bot.log` and `device-api.log`, in `SERVICE_
 `data/logs`). Use the same absolute directory for both services if their working directories differ.
 Restart both services after changing the path. The logs view can filter entries by service and log
 level and list personal connections whose Moodle sessions expired.
+
+Students can send suggestions and complaints in a private bot chat with `/feedback` or the feedback
+button in the main menu. New requests appear in the authenticated dashboard, where an administrator
+can mark them as in progress or resolved. The bot limits each user to three requests per hour and
+keeps message text visible only in the protected dashboard.
 
 Pairing codes expire after 15 minutes. Use `/disconnect` in a private chat with the bot to revoke a
 paired device and remove its stored Moodle session.

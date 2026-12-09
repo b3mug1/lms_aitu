@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app.bot.activity import ActivityTrackingMiddleware
 from app.core.database import create_engine_and_session_factory
 from app.storage.models import (
+    FeedbackRequestModel,
     MoodleUserAccountModel,
     TelegramActivityEventModel,
     TelegramUserActivityModel,
@@ -337,5 +338,50 @@ async def test_dashboard_notify_expired_targets_expired_accounts_with_refresh_bu
             )
             assert none_resp.status_code == 200
             assert none_resp.json() == {"targeted": 0, "sent": 0, "failed": 0}
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_feedback_requires_admin_and_updates_request_status(
+    tmp_path, sample_settings
+):
+    settings = sample_settings.model_copy(
+        update={
+            "database_url": f"sqlite+aiosqlite:///{(tmp_path / 'dashboard_feedback.db').as_posix()}",
+            "moodle_device_api_url": "https://bot.example.edu",
+            "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+            "dashboard_token": SecretStr("private-test-dashboard-token"),
+        }
+    )
+    api = device_api.create_app(settings)
+    engine, factory = create_engine_and_session_factory(settings.database_url)
+    try:
+        async with api.router.lifespan_context(api), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api), base_url="https://bot.example.edu"
+        ) as client:
+            async with factory.begin() as session:
+                session.add(FeedbackRequestModel(
+                    telegram_user_id=451,
+                    username="student",
+                    fullname="Test Student",
+                    category="suggestion",
+                    message="Please add a timetable summary.",
+                    status="new",
+                ))
+            assert (await client.get("/admin/api/feedback")).status_code == 401
+            headers = {"Authorization": "Bearer private-test-dashboard-token"}
+            response = await client.get("/admin/api/feedback?status=new", headers=headers)
+            assert response.status_code == 200
+            item = response.json()["requests"][0]
+            assert item["telegram_user_id"] == 451
+            assert item["message"] == "Please add a timetable summary."
+            updated = await client.patch(
+                f"/admin/api/feedback/{item['id']}",
+                headers=headers,
+                json={"status": "in_progress"},
+            )
+            assert updated.status_code == 200
+            assert (await client.get("/admin/api/feedback?status=new", headers=headers)).json()["requests"] == []
     finally:
         await engine.dispose()
