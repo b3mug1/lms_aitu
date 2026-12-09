@@ -107,6 +107,7 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
 
     engine, session_factory = create_engine_and_session_factory(settings.database_url)
     await init_db(engine)
+    logger.info("Moodle bot initialized")
 
     lms_client = AutoMoodleClient(settings)
 

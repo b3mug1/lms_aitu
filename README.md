@@ -61,7 +61,7 @@ For a headless server, run `scripts/install_auto_refresher.ps1` on the Windows P
 
 Команды `/start` и `/menu` открывают главное меню с кнопками под сообщением. Если в чате осталась старая клавиатура возле поля ввода, эти команды её уберут.
 
-«Сроки сдачи» и «Предметы» открываются в том же сообщении. Из карточки предмета можно вернуться к списку, а из списка или экрана сроков сдачи кнопка «Назад» возвращает главное меню. Если сроки сдачи или карточка предмета не помещаются на одном экране, используйте кнопки с номерами страниц.
+«Сроки сдачи», «Предметы» и «Последние оценки» открываются в том же сообщении. Кнопка «Назад» возвращает главное меню, а из карточки предмета можно сначала вернуться к списку. Если сроки сдачи, оценки или карточка предмета не помещаются на одном экране, используйте кнопки с номерами страниц.
 
 «Последние оценки» группирует результаты по предметам. Регистры и нулевые записи без даты оценки или комментария скрыты из этой сводки, но доступны в карточке предмета. Время обновления оценки меняется только при изменении результата; время проверки Moodle не выдаётся за дату выставления оценки.
 
@@ -167,9 +167,11 @@ enter the token. The page refreshes every 10 seconds and counts distinct private
 or pressed a bot button in the last five minutes. It also shows the number of connected personal Moodle accounts.
 The activity metric uses each user's Telegram ID and last interaction time.
 
-The dashboard also shows recent bot and device API logs and Moodle session status. Both services should use
-the same `SERVICE_LOG_DIR` (default `data/logs`) so the API can read their logs. The logs view can filter
-entries by service and log level and list personal connections whose Moodle sessions expired.
+The dashboard shows recent bot and device API logs and Moodle session status. Both services create and
+write their own rotating log files, `bot.log` and `device-api.log`, in `SERVICE_LOG_DIR` (default
+`data/logs`). Use the same absolute directory for both services if their working directories differ.
+Restart both services after changing the path. The logs view can filter entries by service and log
+level and list personal connections whose Moodle sessions expired.
 
 Pairing codes expire after 15 minutes. Use `/disconnect` in a private chat with the bot to revoke a
 paired device and remove its stored Moodle session.

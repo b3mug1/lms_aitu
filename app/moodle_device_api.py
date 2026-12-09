@@ -239,6 +239,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         try:
             await init_db(engine)
+            logger.info("Moodle device API initialized")
             yield
         finally:
             await engine.dispose()

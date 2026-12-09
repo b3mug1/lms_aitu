@@ -51,7 +51,8 @@ def attach_file_log_handler(
             backupCount=2,
             encoding="utf-8",
         )
-    except OSError:
+    except OSError as exc:
+        logging.getLogger(__name__).warning("Could not open service log %s: %s", path, exc)
         return
 
     handler.setLevel(getattr(logging, level.upper(), logging.INFO))

@@ -1595,13 +1595,14 @@ def create_bot_router(
                 if (include_submitted or not (item.submitted and prefs.skip_submitted_deadlines))
                 and (item.due_at is None or now <= item.due_at <= cutoff)
             ]
-            await _render_deadlines(
+            await _render_menu_result(
                 message,
                 format_deadlines_list(
                     assignments, user_tz, now, include_submitted, lang=lang
                 ),
                 lang=lang,
                 page=page,
+                action="deadlines",
             )
             return
         if not await _is_authorized_message(message):
@@ -1624,7 +1625,7 @@ def create_bot_router(
                 lookahead_days=user_prefs.lookahead_days,
                 include_submitted=include_submitted,
             )
-        await _render_deadlines(
+        await _render_menu_result(
             message,
             format_deadlines_list(
                 items,
@@ -1635,10 +1636,11 @@ def create_bot_router(
             ),
             lang=user_prefs.language,
             page=page,
+            action="deadlines",
         )
 
-    async def _render_deadlines(
-        message: Message, text: str, *, lang: str, page: int | None
+    async def _render_menu_result(
+        message: Message, text: str, *, lang: str, page: int | None, action: str
     ) -> None:
         if page is None:
             await _reply_chunked(message, text)
@@ -1648,7 +1650,7 @@ def create_bot_router(
             text,
             InlineKeyboardMarkup(inline_keyboard=[_main_menu_back(lang)]),
             page=page,
-            callback_prefix="menu:deadlines",
+            callback_prefix=f"menu:{action}",
         )
 
     @router.message(Command("grades", "courses"))
@@ -1682,13 +1684,13 @@ def create_bot_router(
         await _show_courses(message, lang=lang)
 
     @router.message(F.text.in_(menu_variants("grades")))
-    async def menu_grades(message: Message) -> None:
+    async def menu_grades(message: Message, *, page: int | None = None) -> None:
         prefs = await _get_prefs(
             message.from_user.id if message.from_user else message.chat.id
         )
         lang = prefs.language
         user_tz = prefs.tz_info(settings.tz_info)
-        personal, snapshot = await _personal_snapshot(message, prefs=prefs)
+        personal, snapshot = await _personal_snapshot(message, prefs=prefs, inline=page is not None)
         if personal:
             if snapshot is None:
                 return
@@ -1697,13 +1699,17 @@ def create_bot_router(
                 key=lambda item: item.graded_at or datetime.min.replace(tzinfo=timezone.utc),
                 reverse=True,
             )[:20]
-            await _reply_chunked(
-                message, format_grades_list(grades, user_tz, lang=lang)
+            await _render_menu_result(
+                message,
+                format_grades_list(grades, user_tz, lang=lang),
+                lang=lang,
+                page=page,
+                action="grades",
             )
             return
         if not await _is_authorized_message(message):
             return
-        await _show_recent_grades(message, prefs=prefs)
+        await _show_recent_grades(message, prefs=prefs, page=page)
 
     @router.message(Command("scholarship", "calc", "stipendia"))
     @router.message(F.text.in_(menu_variants("scholarship")))
@@ -1785,19 +1791,22 @@ def create_bot_router(
         )
 
     async def _show_recent_grades(
-        message: Message, *, prefs: UserPreferences | None = None
+        message: Message, *, prefs: UserPreferences | None = None, page: int | None = None
     ) -> None:
         user_prefs = prefs or default_preferences(settings)
         async with session_factory() as session:
             repo = LMSRepository(session)
             items = await repo.list_recent_grades(limit=20)
-        await _reply_chunked(
+        await _render_menu_result(
             message,
             format_grades_list(
                 items,
                 user_prefs.tz_info(settings.tz_info),
                 lang=user_prefs.language,
             ),
+            lang=user_prefs.language,
+            page=page,
+            action="grades",
         )
 
     @router.message(F.text.in_(menu_variants("courses")))
@@ -2096,16 +2105,17 @@ def create_bot_router(
 
         if action == "main":
             await cmd_help(actor_msg, inline=True)
-        elif action == "deadlines":
+        elif action in ("deadlines", "grades"):
             try:
                 page = int(raw_page) if raw_page else 0
             except ValueError:
                 return
-            await cmd_deadlines(actor_msg, page=page)
+            if action == "deadlines":
+                await cmd_deadlines(actor_msg, page=page)
+            else:
+                await menu_grades(actor_msg, page=page)
         elif action == "courses":
             await menu_courses(actor_msg, inline=True)
-        elif action == "grades":
-            await menu_grades(actor_msg)
         elif action == "scholarship":
             await cmd_scholarship(actor_msg)
         elif action == "check":

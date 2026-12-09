@@ -63,4 +63,11 @@ jobs:
             sleep 5
             test "$(systemctl is-active moodle-bot)" = "active"
             test "$(systemctl is-active moodle-device-api)" = "active"
+            for log in bot.log device-api.log; do
+              if [ -s "$TARGET/data/logs/$log" ]; then
+                printf 'Service log is populated: %s\n' "$log"
+              else
+                printf '::warning::No entries in the default path for %s. Check SERVICE_LOG_DIR and directory permissions.\n' "$log"
+              fi
+            done
           REMOTE

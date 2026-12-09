@@ -251,7 +251,7 @@ async def test_bot_commands_and_chat_authorization(
     assert "Выберите действие в меню" in tg_session.sent_texts[0][1]
     assert tg_session.sent_markups[-1] == MAIN_MENU
 
-    # Deadline and course navigation edit the menu without sending another message.
+    # Deadline, course, and grade navigation edit the menu in place.
     tg_session.sent_texts.clear()
     await dp.feed_update(bot, _make_callback_update(16, sample_settings.telegram_chat_id, "menu:deadlines"))
     assert "Homework 1" in tg_session.edited_texts[-1]
@@ -264,6 +264,13 @@ async def test_bot_commands_and_chat_authorization(
     await dp.feed_update(bot, _make_callback_update(19, sample_settings.telegram_chat_id, "menu:courses"))
     assert "Выберите дисциплину" in tg_session.edited_texts[-1]
     assert tg_session.edited_markups[-1].inline_keyboard[-1][0].callback_data == "menu:main"
+    assert not tg_session.sent_texts
+
+    await dp.feed_update(bot, _make_callback_update(20, sample_settings.telegram_chat_id, "menu:grades"))
+    assert "Quiz 1" in tg_session.edited_texts[-1]
+    assert tg_session.edited_markups[-1].inline_keyboard[-1][0].callback_data == "menu:main"
+    await dp.feed_update(bot, _make_callback_update(21, sample_settings.telegram_chat_id, "menu:main"))
+    assert tg_session.edited_markups[-1] == MAIN_MENU
     assert not tg_session.sent_texts
 
     tg_session.sent_texts.clear()
