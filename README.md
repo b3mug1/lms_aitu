@@ -59,25 +59,43 @@ For a headless server, run `scripts/install_auto_refresher.ps1` on the Windows P
 
 ## Команды Telegram-бота
 
-После `/start` бот показывает постоянное меню: «Сроки сдачи», «Предметы», «Последние оценки», «Проверить Moodle», «Состояние» и «Помощь». Все основные действия доступны без ввода команд.
+Команды `/start` и `/menu` открывают главное меню с кнопками под сообщением. Если в чате осталась старая клавиатура возле поля ввода, эти команды её уберут.
+
+«Сроки сдачи» и «Предметы» открываются в том же сообщении. Из карточки предмета можно вернуться к списку, а из списка или экрана сроков сдачи кнопка «Назад» возвращает главное меню. Если сроки сдачи или карточка предмета не помещаются на одном экране, используйте кнопки с номерами страниц.
 
 «Последние оценки» группирует результаты по предметам. Регистры и нулевые записи без даты оценки или комментария скрыты из этой сводки, но доступны в карточке предмета. Время обновления оценки меняется только при изменении результата; время проверки Moodle не выдаётся за дату выставления оценки.
 
+- `/start`, `/menu` — открыть главное меню
 - `/check` — проверить Moodle прямо сейчас
 - `/deadlines` — ближайшие невыполненные дедлайны (`/deadlines all` — вместе со сданными)
 - `/grades` — выбрать курс и посмотреть его оценки и задания (`/grades recent` — последние оценки списком)
 - `/courses` — выбрать курс и открыть его оценки и задания
+- `/scholarship` — расчёт по предметам с учётом допуска к экзамену и порога повышенной стипендии в 90 баллов. Передайте два балла, например `/scholarship 80 85`, чтобы узнать требуемый балл за экзамен. С тремя баллами, например `/scholarship 80 85 90`, бот рассчитает итог
+- `/profile` — профиль студента
+- `/settings` — язык, уведомления и подключение к Moodle
 - `/setcookie <MoodleSession>` — обновить cookie сессии при входе через OpenID Connect без перезапуска
 - `/status` — статус синхронизации и активный режим
 - `/help` — список команд
 
+При настройке `UNIVERSITY_MAP_URL` бот добавляет отдельную кнопку «Карта» для открытия карты университета.
+
 ## Запуск тестов
 
 ```powershell
-.\.venv\Scripts\pytest.exe -v
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,device-api]" ruff
+.\.venv\Scripts\python.exe -m ruff check --select E,F,W --ignore E501 app tests
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
 ## Развертывание в AWS (Docker / Lightsail / EC2)
+
+### EC2 with systemd
+
+For an existing EC2 installation in `$HOME/moodle_tg_notifier`, run [Deploy to EC2](.github/workflows/deploy-ec2.yml) from the GitHub Actions tab and select `main`. Configure the repository secrets `EC2_HOST` and `EC2_SSH_KEY`. The optional `EC2_USER` secret defaults to `ubuntu`.
+
+The workflow runs Ruff and pytest on Python 3.12 before uploading the release. On EC2, it saves a backup of the application files, keeps the existing `.env` and data, restarts `moodle-bot` and `moodle-device-api`, and checks that both services are active.
+
+### Docker Compose
 
 Проект подготовлен для работы в Docker-контейнере на виртуальном сервере (AWS Lightsail или EC2) в режиме 24/7 с подключением к облачной базе Neon PostgreSQL:
 
@@ -147,8 +165,11 @@ Set a private `DASHBOARD_TOKEN` on the server to enable the owner dashboard. Kee
 without the token, the dashboard routes return 404. Open `/admin` on the public device API HTTPS origin and
 enter the token. The page refreshes every 10 seconds and counts distinct private-chat users who sent a message
 or pressed a bot button in the last five minutes. It also shows the number of connected personal Moodle accounts.
-The bot stores only each user's Telegram ID and last interaction time for this metric; message contents and
-user names are not stored or shown by the dashboard.
+The activity metric uses each user's Telegram ID and last interaction time.
+
+The dashboard also shows recent bot and device API logs and Moodle session status. Both services should use
+the same `SERVICE_LOG_DIR` (default `data/logs`) so the API can read their logs. The logs view can filter
+entries by service and log level and list personal connections whose Moodle sessions expired.
 
 Pairing codes expire after 15 minutes. Use `/disconnect` in a private chat with the bot to revoke a
 paired device and remove its stored Moodle session.
