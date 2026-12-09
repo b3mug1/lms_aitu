@@ -59,6 +59,17 @@ class Settings(BaseSettings):
     request_timeout_seconds: float = Field(default=25.0, ge=1.0)
     ssl_verify: bool = True
 
+    # AI Error Monitoring & Guarded Level-3 Auto-Fix (TokenHarbor + GitHub CI)
+    ai_enabled: bool = False
+    ai_api_key: SecretStr | None = None
+    ai_api_base_url: str = "https://tokenharbor.ai/v1"
+    ai_model: str = "deepseek-v4.1-flash:free"
+    ai_autofix_enabled: bool = False
+    ai_github_repo: str | None = None
+    ai_github_token: SecretStr | None = None
+    ai_max_deploys_per_hour: int = Field(default=2, ge=1, le=5)
+    ai_cooldown_seconds: int = Field(default=3600, ge=60)
+
     @field_validator("moodle_device_api_url", mode="before")
     @classmethod
     def validate_device_api_url(cls, value: str | None) -> str | None:
@@ -80,6 +91,15 @@ class Settings(BaseSettings):
         if parts.scheme != "https" or not parts.hostname or parts.username is not None:
             raise ValueError("UNIVERSITY_MAP_URL must be a valid HTTPS URL")
         return url
+
+    @field_validator("ai_api_base_url", mode="before")
+    @classmethod
+    def validate_ai_api_base_url(cls, value: str | None) -> str:
+        raw = (value or "https://tokenharbor.ai/v1").strip().rstrip("/")
+        parts = urlsplit(raw)
+        if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+            raise ValueError("AI_API_BASE_URL must be a valid HTTPS URL")
+        return raw
 
     @field_validator("moodle_base_url")
     @classmethod

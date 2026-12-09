@@ -84,6 +84,17 @@ async def _poll_loop(
         except Exception as exc:
             logger.warning("Student session keep-alive loop failed: %s", exc)
 
+        # 4. AI error monitoring & guarded Level-3 auto-heal dispatch
+        if settings.ai_enabled and settings.ai_api_key is not None:
+            try:
+                from app.core.ai_healer import run_ai_heal_cycle
+
+                ai_stats = await run_ai_heal_cycle(settings, session_factory, bot)
+                if ai_stats["diagnosed"] or ai_stats["dispatched"] or ai_stats["blocked"] or ai_stats["rate_limited"]:
+                    logger.info("AI monitor cycle: %s", ai_stats)
+            except Exception as exc:
+                logger.warning("AI error monitoring cycle failed: %s", exc)
+
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=max(0, next_poll_at - monotonic()))
         except TimeoutError:

@@ -195,3 +195,23 @@ class UserPreferenceModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )
+
+
+class AIHealEventModel(Base):
+    """Audit log of AI error triage, blocked patches, and rate-limited auto-heal dispatches."""
+
+    __tablename__ = "ai_heal_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    service: Mapped[str] = mapped_column(String(32), default="bot", nullable=False)
+    logger_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    error_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    target_file: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    diagnosis: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    patch_diff: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deployed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, index=True, nullable=False
+    )
