@@ -4,63 +4,130 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
-    <title>Активность бота Moodle</title>
+    <title>Moodle Notifier — Мониторинг и логи</title>
     <link rel="stylesheet" href="/admin/assets/dashboard.css">
     <script src="/admin/assets/dashboard.js" defer></script>
   </head>
   <body>
     <main class="shell">
       <header class="topbar">
-        <a class="brand" href="/admin" aria-label="На главную">
+        <a class="brand" href="/admin">
           <span class="brand-mark" aria-hidden="true">M</span>
-          <span>Moodle Notifier</span>
+          <span class="brand-name">Moodle Notifier</span>
         </a>
-        <span class="live-label"><span class="live-dot"></span> Live</span>
+        <div class="topbar-right">
+          <span id="status-badge" class="status-badge" data-state="idle">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="status-label">Ожидание входа</span>
+          </span>
+          <button id="logout-button" class="ghost-button" type="button" hidden>Выйти</button>
+        </div>
       </header>
 
-      <section class="intro" aria-labelledby="page-title">
-        <p class="eyebrow">ПАНЕЛЬ ВЛАДЕЛЬЦА</p>
-        <h1 id="page-title">Активность бота</h1>
-        <p class="lede">Сохраняются только ID Telegram и время последнего действия. Тексты сообщений не записываются.</p>
+      <section class="page-head" aria-labelledby="page-title">
+        <h1 id="page-title">Состояние и журнал сервисов</h1>
+        <p class="lede">
+          Сводка подключений, статус опроса Moodle и живые логи процессов бота и API расширений.
+          Приватные данные, cookie и тексты сообщений не сохраняются.
+        </p>
       </section>
 
-      <section id="login-panel" class="login-panel" aria-labelledby="login-title">
-        <div>
-          <h2 id="login-title">Вход по ключу доступа</h2>
-          <p>Ключ хранится только в этой вкладке браузера.</p>
+      <section id="login-panel" class="panel login-panel" aria-labelledby="login-title">
+        <div class="login-copy">
+          <h2 id="login-title">Доступ к консоли</h2>
+          <p>Введите ключ доступа владельца. Он сохранится только на время текущей сессии вкладки.</p>
         </div>
         <form id="login-form" class="login-form">
           <label class="visually-hidden" for="token-input">Ключ доступа</label>
-          <input id="token-input" name="token" type="password" autocomplete="current-password" placeholder="Введите ключ доступа" required>
-          <button type="submit">Открыть панель</button>
+          <input
+            id="token-input"
+            name="token"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Ключ доступа"
+            required
+          >
+          <button class="primary-button" type="submit">Открыть</button>
         </form>
-        <p id="login-error" class="error" role="alert" hidden></p>
+        <p id="login-error" class="inline-error" role="alert" hidden></p>
       </section>
 
-      <section id="dashboard" hidden aria-label="Текущая статистика">
-        <div class="stats-grid">
-          <article class="stat-card primary-card">
-            <div class="stat-heading"><span>Сейчас активны</span><span class="stat-icon" aria-hidden="true">●</span></div>
-            <p id="active-users" class="stat-value">—</p>
-            <p class="stat-caption">взаимодействовали с ботом за последние 5 минут</p>
+      <section id="dashboard" hidden aria-label="Телеметрия и журнал работы">
+        <div class="telemetry-strip">
+          <article class="metric-cell">
+            <div class="metric-label">Активны сейчас</div>
+            <p id="active-users" class="metric-value">—</p>
+            <p class="metric-hint">в личном чате за 5 мин</p>
           </article>
-          <article class="stat-card">
-            <div class="stat-heading"><span>Подключили Moodle</span><span class="stat-icon" aria-hidden="true">↗</span></div>
-            <p id="connected-accounts" class="stat-value">—</p>
-            <p class="stat-caption">аккаунтов с сохранённым подключением</p>
+          <article class="metric-cell">
+            <div class="metric-label">Подключили Moodle</div>
+            <p id="connected-accounts" class="metric-value">—</p>
+            <p id="expired-hint" class="metric-hint">сохранённых аккаунтов</p>
+          </article>
+          <article class="metric-cell">
+            <div class="metric-label">Опрос Moodle</div>
+            <p id="sync-health" class="metric-value metric-text">—</p>
+            <p id="sync-mode-hint" class="metric-hint">режим не определён</p>
+          </article>
+          <article class="metric-cell">
+            <div class="metric-label">Последний успех</div>
+            <p id="last-success" class="metric-value metric-text">—</p>
+            <p id="personal-check-hint" class="metric-hint">личные аккаунты: —</p>
           </article>
         </div>
-        <div class="dashboard-footer">
-          <p id="updated-at" aria-live="polite">Загружаем данные…</p>
-          <div class="footer-actions">
-            <button id="refresh-button" class="secondary-button" type="button">Обновить</button>
-            <button id="logout-button" class="text-button" type="button">Выйти</button>
+
+        <div id="sync-error-banner" class="alert-banner" role="status" hidden>
+          <strong>Последняя ошибка опроса:</strong>
+          <span id="sync-error-text"></span>
+        </div>
+
+        <section class="panel console-panel" aria-labelledby="logs-title">
+          <div class="console-header">
+            <div class="console-title-row">
+              <h2 id="logs-title">Журнал событий</h2>
+              <span id="logs-count" class="count-pill">0 записей</span>
+            </div>
+            <div class="console-controls">
+              <div class="segmented" role="group" aria-label="Фильтр сервиса">
+                <button type="button" class="seg-btn is-active" data-service="all">Все</button>
+                <button type="button" class="seg-btn" data-service="bot">Бот</button>
+                <button type="button" class="seg-btn" data-service="device-api">Device API</button>
+              </div>
+
+              <label class="visually-hidden" for="level-filter">Уровень логов</label>
+              <select id="level-filter" class="control-select">
+                <option value="ALL">Все уровни</option>
+                <option value="WARNING">Предупреждения и ошибки</option>
+                <option value="ERROR">Только ошибки</option>
+              </select>
+
+              <label class="visually-hidden" for="search-input">Поиск по логам</label>
+              <input
+                id="search-input"
+                class="control-input"
+                type="search"
+                placeholder="Поиск по тексту или модулю…"
+              >
+
+              <div class="action-group">
+                <button id="pause-button" class="ghost-button" type="button" aria-pressed="false">Пауза</button>
+                <button id="refresh-button" class="secondary-button" type="button">Обновить</button>
+              </div>
+            </div>
           </div>
-        </div>
-        <p id="dashboard-error" class="error" role="alert" hidden></p>
-      </section>
 
-      <footer class="page-footer">Обновление каждые 10 секунд · Показатели не включают онлайн-статус Telegram</footer>
+          <div id="logs-empty" class="logs-empty" hidden>
+            Записей по выбранным фильтрам пока нет. Новые события появятся при следующем цикле опроса или обращении расширения.
+          </div>
+
+          <div id="logs-list" class="logs-list" role="log" aria-live="off"></div>
+        </section>
+
+        <div class="status-footer">
+          <p id="updated-at" aria-live="polite">Загружаем данные…</p>
+          <p id="dashboard-error" class="inline-error" role="alert" hidden></p>
+        </div>
+      </section>
     </main>
   </body>
 </html>

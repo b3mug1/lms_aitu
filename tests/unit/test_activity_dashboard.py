@@ -114,3 +114,72 @@ async def test_dashboard_requires_token_and_returns_aggregate_recent_counts(
             }
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_logs_requires_token_filters_and_redacts(tmp_path, sample_settings):
+    from app.storage.models import SyncStateModel
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    (log_dir / "bot.log").write_text(
+        "\n".join(
+            [
+                "2026-12-09T10:00:00Z | INFO     | app.main | Sync started with MoodleSession=secret123",
+                "2026-12-09T10:00:02Z | ERROR    | app.notifications.service | Moodle sync failed",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (log_dir / "device-api.log").write_text(
+        "2026-12-09T10:00:01Z | WARNING  | app.moodle_device_api | Rejected Bearer secret_tok\n",
+        encoding="utf-8",
+    )
+
+    settings = sample_settings.model_copy(
+        update={
+            "database_url": f"sqlite+aiosqlite:///{(tmp_path / 'dashboard_logs.db').as_posix()}",
+            "service_log_dir": str(log_dir),
+            "moodle_device_api_url": "https://bot.example.edu",
+            "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+            "dashboard_token": SecretStr("private-test-dashboard-token"),
+        }
+    )
+    api = device_api.create_app(settings)
+    engine, factory = create_engine_and_session_factory(settings.database_url)
+    try:
+        async with api.router.lifespan_context(api), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api), base_url="https://bot.example.edu"
+        ) as client:
+            async with factory.begin() as session:
+                session.add(
+                    SyncStateModel(
+                        id=1,
+                        initialized=True,
+                        active_mode="cookie",
+                        consecutive_errors=2,
+                        last_error="Transient error",
+                    )
+                )
+
+            assert (await client.get("/admin/api/logs")).status_code == 401
+            headers = {"Authorization": "Bearer private-test-dashboard-token"}
+
+            all_resp = await client.get("/admin/api/logs", headers=headers)
+            assert all_resp.status_code == 200
+            data = all_resp.json()
+            assert data["sync"]["consecutive_errors"] == 2
+            assert data["sync"]["active_mode"] == "cookie"
+            assert [e["service"] for e in data["entries"]] == ["bot", "device-api", "bot"]
+            assert "secret123" not in data["entries"][2]["message"]
+            assert "MoodleSession=[redacted]" in data["entries"][2]["message"]
+            assert "secret_tok" not in data["entries"][1]["message"]
+            assert "Bearer [redacted]" in data["entries"][1]["message"]
+
+            err_resp = await client.get("/admin/api/logs?service=bot&level=ERROR", headers=headers)
+            assert err_resp.status_code == 200
+            assert len(err_resp.json()["entries"]) == 1
+            assert err_resp.json()["entries"][0]["level"] == "ERROR"
+    finally:
+        await engine.dispose()

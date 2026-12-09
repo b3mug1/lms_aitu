@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import sys
+from pathlib import Path
 from time import monotonic
 
 from aiogram import Bot, Dispatcher
@@ -75,7 +76,7 @@ async def _poll_loop(
 
 async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
     settings = Settings()  # type: ignore[call-arg]
-    setup_logging(settings.log_level)
+    setup_logging(settings.log_level, log_file=Path(settings.service_log_dir) / "bot.log")
 
     engine, session_factory = create_engine_and_session_factory(settings.database_url)
     await init_db(engine)

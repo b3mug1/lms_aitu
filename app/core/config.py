@@ -53,6 +53,7 @@ class Settings(BaseSettings):
 
     # Storage & Network
     database_url: str = "sqlite+aiosqlite:///data/lms_notifier.db"
+    service_log_dir: str = "data/logs"
     log_level: str = "INFO"
     request_timeout_seconds: float = Field(default=25.0, ge=1.0)
     ssl_verify: bool = True

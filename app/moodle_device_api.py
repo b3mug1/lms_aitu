@@ -10,11 +10,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +23,7 @@ from sqlalchemy import func, select, update
 
 from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
+from app.core.logging import attach_file_log_handler, read_service_logs
 from app.core.moodle_devices import device_digest
 from app.core.user_sessions import encrypt_cookie, is_valid_cookie_format
 from app.lms.moodle_web import extract_sesskey, get_moodle_session_cookie, is_login_page
@@ -30,6 +31,7 @@ from app.storage.models import (
     MoodleDeviceModel,
     MoodleUserAccountModel,
     PersonalSyncStateModel,
+    SyncStateModel,
     TelegramUserActivityModel,
     as_utc,
 )
@@ -173,6 +175,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raise RuntimeError("Moodle device URL and session encryption must be configured")
     if not settings.moodle_base_url.startswith("https://") or not settings.ssl_verify:
         raise RuntimeError("Moodle device API requires verified HTTPS for Moodle")
+    logger.setLevel(getattr(logging, settings.log_level.upper(), logging.INFO))
+    attach_file_log_handler(
+        logger,
+        Path(settings.service_log_dir) / "device-api.log",
+        level=settings.log_level,
+    )
     engine, factory = create_engine_and_session_factory(settings.database_url)
 
     @asynccontextmanager
@@ -270,6 +278,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-store"},
         )
 
+    @api.get("/admin/api/logs", include_in_schema=False)
+    async def dashboard_logs(
+        authorization: Annotated[str | None, Header()] = None,
+        service: Annotated[Literal["all", "bot", "device-api"], Query()] = "all",
+        level: Annotated[Literal["ALL", "INFO", "WARNING", "ERROR"], Query()] = "ALL",
+        limit: Annotated[int, Query(ge=1, le=300)] = 120,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        now = datetime.now(timezone.utc)
+        async with factory() as session:
+            sync_state = await session.get(SyncStateModel, 1)
+            expired_accounts = await session.scalar(
+                select(func.count())
+                .select_from(MoodleUserAccountModel)
+                .where(MoodleUserAccountModel.expired_notified.is_(True))
+            )
+            personal_last_checked = await session.scalar(
+                select(func.max(PersonalSyncStateModel.last_checked_at))
+            )
+
+        sync_summary = {
+            "initialized": bool(sync_state.initialized) if sync_state else False,
+            "active_mode": sync_state.active_mode if sync_state else None,
+            "last_sync_at": (
+                as_utc(sync_state.last_sync_at).isoformat()
+                if sync_state and sync_state.last_sync_at
+                else None
+            ),
+            "last_success_at": (
+                as_utc(sync_state.last_success_at).isoformat()
+                if sync_state and sync_state.last_success_at
+                else None
+            ),
+            "consecutive_errors": int(sync_state.consecutive_errors) if sync_state else 0,
+            "last_error": sync_state.last_error if sync_state else None,
+            "personal_expired_accounts": int(expired_accounts or 0),
+            "personal_last_checked_at": (
+                as_utc(personal_last_checked).isoformat() if personal_last_checked else None
+            ),
+        }
+        entries = read_service_logs(
+            settings.service_log_dir,
+            service=service,
+            level=level,
+            limit=limit,
+        )
+        return JSONResponse(
+            {
+                "entries": entries,
+                "sync": sync_summary,
+                "updated_at": now.isoformat(),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def persist(payload: SessionUpdate, authorization: str, pairing: bool) -> str | None:
         match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", authorization)
         if not match:
@@ -286,8 +349,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ):
             raise HTTPException(401, "Invalid or expired device authorization")
         async with verify_semaphore:
-            moodle_user_id, cookie = await verify_moodle_session(settings, payload.cookie.get_secret_value())
+            try:
+                moodle_user_id, cookie = await verify_moodle_session(settings, payload.cookie.get_secret_value())
+            except HTTPException as exc:
+                logger.warning(
+                    "Device %s verify rejected (HTTP %d): %s",
+                    "pair" if pairing else "session",
+                    exc.status_code,
+                    exc.detail,
+                )
+                raise
         if device.moodle_user_id is not None and device.moodle_user_id != moodle_user_id:
+            logger.warning("Device %s rejected (HTTP 409): account mismatch", "pair" if pairing else "session")
             raise HTTPException(409, "Sign in to the originally paired Moodle account")
 
         token = token_urlsafe(32) if pairing else None
@@ -321,6 +394,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await session.delete(state)
         if pairing and pairing_message_id is not None:
             await delete_pairing_message(settings, device.telegram_user_id, pairing_message_id)
+        logger.info(
+            "Device %s succeeded (moodle_user_id=%s)",
+            "pairing" if pairing else "session refresh",
+            moodle_user_id,
+        )
         return token
 
     @api.post("/v1/pair")
