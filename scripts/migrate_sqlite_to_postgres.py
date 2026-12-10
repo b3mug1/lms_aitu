@@ -1,97 +1,85 @@
+"""Copy all application tables and rows from SQLite to PostgreSQL safely."""
+
 from __future__ import annotations
 
 import argparse
 import asyncio
-import os
-from datetime import datetime
-from pathlib import Path
+import sys
 
-from sqlalchemy import func, inspect, select
-from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import func, select, text
 
-from app.core.database import init_db
-from app.storage.models import (
-    AssignmentModel,
-    CourseModel,
-    GradeModel,
-    SentDeadlineReminderModel,
-    SyncStateModel,
-    as_utc,
-)
+import app.storage.models  # noqa: F401  # Register all ORM models on Base.metadata
+from app.core.database import Base, create_engine_and_session_factory, init_db
 
 
-TABLES = (
-    CourseModel.__table__,
-    AssignmentModel.__table__,
-    GradeModel.__table__,
-    SentDeadlineReminderModel.__table__,
-    SyncStateModel.__table__,
-)
-
-
-async def migrate(source: Path, target_url: str) -> dict[str, int]:
-    if not source.is_file():
-        raise FileNotFoundError(f"SQLite database not found: {source}")
-    if not target_url.startswith("postgresql+asyncpg://"):
-        raise ValueError("DATABASE_URL must start with postgresql+asyncpg://")
-
-    source_url = URL.create("sqlite+aiosqlite", database=str(source.resolve()))
-    source_engine = create_async_engine(source_url)
-    target_engine = create_async_engine(target_url)
+async def migrate_database(source_url: str, target_url: str, *, truncate_target: bool = False) -> dict[str, int]:
+    """Copy all rows table-by-table from source_url to target_url and verify row counts."""
+    source_engine, _ = create_engine_and_session_factory(source_url)
+    target_engine, _ = create_engine_and_session_factory(target_url)
+    counts: dict[str, int] = {}
     try:
-        rows_by_table: dict[str, list[dict]] = {}
-        async with source_engine.connect() as connection:
-            sync_state_columns = await connection.run_sync(
-                lambda conn: {
-                    column["name"] for column in inspect(conn).get_columns("sync_state")
-                }
-            )
-            for table in TABLES:
-                statement = select(table)
-                if table is SyncStateModel.__table__:
-                    optional = {"course_files_json", "attendance_json"} - sync_state_columns
-                    statement = select(*(column for column in table.c if column.name not in optional))
-                result = await connection.execute(statement)
-                rows_by_table[table.name] = [
-                    {
-                        key: as_utc(value) if isinstance(value, datetime) else value
-                        for key, value in row.items()
-                    }
-                    for row in result.mappings()
-                ]
-
         await init_db(target_engine)
-        async with target_engine.begin() as connection:
-            for table in TABLES:
-                count = await connection.scalar(select(func.count()).select_from(table))
-                if count:
-                    raise RuntimeError(
-                        f"Target table {table.name} is not empty; migration was not applied"
-                    )
+        async with source_engine.connect() as src_conn, target_engine.begin() as dst_conn:
+            is_postgres = target_engine.dialect.name == "postgresql"
+            if truncate_target:
+                for table in reversed(Base.metadata.sorted_tables):
+                    await dst_conn.execute(table.delete())
 
-            for table in TABLES:
-                rows = rows_by_table[table.name]
-                if not rows:
-                    continue
-                if table is SentDeadlineReminderModel.__table__:
-                    rows = [{key: value for key, value in row.items() if key != "id"} for row in rows]
-                await connection.execute(table.insert(), rows)
-        return {name: len(rows) for name, rows in rows_by_table.items()}
+            for table in Base.metadata.sorted_tables:
+                rows = (await src_conn.execute(select(table))).mappings().all()
+                existing_count = (
+                    await dst_conn.execute(select(func.count()).select_from(table))
+                ).scalar_one()
+                if existing_count and not truncate_target:
+                    raise RuntimeError(
+                        f"Target table '{table.name}' already has {existing_count} rows; pass --truncate to replace."
+                    )
+                if rows:
+                    payload = [dict(row) for row in rows]
+                    for start in range(0, len(payload), 500):
+                        await dst_conn.execute(table.insert(), payload[start : start + 500])
+
+                if is_postgres:
+                    pk_cols = list(table.primary_key.columns)
+                    if len(pk_cols) == 1 and pk_cols[0].autoincrement is True:
+                        pk_name = pk_cols[0].name
+                        await dst_conn.execute(
+                            text(
+                                "SELECT setval("
+                                "pg_get_serial_sequence(:tbl, :col), "
+                                f"COALESCE((SELECT MAX({pk_name}) FROM {table.name}), 1), "
+                                f"EXISTS (SELECT 1 FROM {table.name})"
+                                ")"
+                            ),
+                            {"tbl": table.name, "col": pk_name},
+                        )
+
+                copied_count = (
+                    await dst_conn.execute(select(func.count()).select_from(table))
+                ).scalar_one()
+                if copied_count != len(rows):
+                    raise RuntimeError(
+                        f"Row count mismatch for '{table.name}': source={len(rows)}, target={copied_count}"
+                    )
+                counts[table.name] = copied_count
     finally:
         await source_engine.dispose()
         await target_engine.dispose()
+    return counts
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Copy the local notifier state to empty PostgreSQL")
-    parser.add_argument("--source", type=Path, default=Path("data/lms_notifier.db"))
-    args = parser.parse_args()
-    target_url = os.environ.get("DATABASE_URL", "")
-    counts = asyncio.run(migrate(args.source, target_url))
-    for table, count in counts.items():
-        print(f"{table}: {count} rows copied")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Migrate Moodle Notifier DB from SQLite to PostgreSQL.")
+    parser.add_argument("--source", required=True, help="Source SQLAlchemy async URL (e.g. sqlite+aiosqlite:///data/lms_notifier.db)")
+    parser.add_argument("--target", required=True, help="Target SQLAlchemy async URL (e.g. postgresql+asyncpg://...)")
+    parser.add_argument("--truncate", action="store_true", help="Clear target tables before copying")
+    args = parser.parse_args(argv)
+
+    counts = asyncio.run(migrate_database(args.source, args.target, truncate_target=args.truncate))
+    for table_name, count in counts.items():
+        print(f"{table_name}: {count} rows")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main(sys.argv[1:]))
