@@ -112,6 +112,7 @@ async def test_dashboard_requires_token_and_returns_aggregate_recent_counts(
                 "active_users",
                 "connected_accounts",
                 "activity_window_seconds",
+                "server",
                 "updated_at",
             }
             async with factory.begin() as session:
@@ -468,5 +469,79 @@ async def test_dashboard_revoke_and_restore_user_access(tmp_path, sample_setting
 
             users_after = await client.get("/admin/api/users", headers=headers)
             assert users_after.json()["users"][0]["access_revoked"] is False
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_broadcast_and_server_metrics_and_owner_activity_exclusion(
+    tmp_path, sample_settings, monkeypatch
+):
+    from app.bot.activity import ActivityTrackingMiddleware
+    from app.core.user_sessions import revoke_user_access
+    from app.storage.models import TelegramActivityEventModel
+
+    settings = sample_settings.model_copy(
+        update={
+            "database_url": f"sqlite+aiosqlite:///{(tmp_path / 'dashboard_broadcast.db').as_posix()}",
+            "moodle_device_api_url": "https://bot.example.edu",
+            "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+            "dashboard_token": SecretStr("private-test-dashboard-token"),
+        }
+    )
+    api = device_api.create_app(settings)
+    engine, factory = create_engine_and_session_factory(settings.database_url)
+    delivered: list[tuple[int, str]] = []
+
+    async def fake_send(_settings, chat_id: int, text: str) -> bool:
+        delivered.append((chat_id, text))
+        return True
+
+    monkeypatch.setattr(device_api, "send_telegram_bot_message", fake_send)
+    try:
+        async with api.router.lifespan_context(api), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api), base_url="https://bot.example.edu"
+        ) as client:
+            async with factory.begin() as session:
+                session.add_all(
+                    [
+                        MoodleUserAccountModel(telegram_user_id=601, encrypted_cookie="c1"),
+                        MoodleUserAccountModel(telegram_user_id=602, encrypted_cookie="c2"),
+                    ]
+                )
+            await revoke_user_access(factory, 602, fullname="Revoked")
+
+            from aiogram.types import Chat, Message, User
+
+            middleware = ActivityTrackingMiddleware(factory, owner_chat_id=settings.telegram_chat_id)
+            async def noop_handler(_event, _data):
+                return None
+            owner_msg = Message.model_construct(
+                chat=Chat.model_construct(id=settings.telegram_chat_id, type="private"),
+                from_user=User.model_construct(id=settings.telegram_chat_id, is_bot=False, first_name="Owner"),
+            )
+            student_msg = Message.model_construct(
+                chat=Chat.model_construct(id=601, type="private"),
+                from_user=User.model_construct(id=601, is_bot=False, first_name="Student"),
+            )
+            await middleware(noop_handler, owner_msg, {})
+            await middleware(noop_handler, student_msg, {})
+            async with factory() as session:
+                events = (await session.scalars(select(TelegramActivityEventModel))).all()
+                assert len(events) == 1
+
+            headers = {"Authorization": "Bearer private-test-dashboard-token"}
+            metrics = (await client.get("/admin/api/metrics", headers=headers)).json()
+            assert metrics["server"]["postgres_ok"] is True
+            assert metrics["server"]["disk_total_gb"] > 0
+
+            resp = await client.post(
+                "/admin/api/broadcast",
+                headers=headers,
+                json={"message": "Технические работы в 22:00"},
+            )
+            assert resp.status_code == 200
+            assert resp.json() == {"targeted": 1, "sent": 1, "failed": 0}
+            assert delivered == [(601, "Технические работы в 22:00")]
     finally:
         await engine.dispose()

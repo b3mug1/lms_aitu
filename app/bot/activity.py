@@ -20,8 +20,14 @@ _last_event_prune_day = None
 class ActivityTrackingMiddleware(BaseMiddleware):
     """Record private user interactions without storing message contents."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        owner_chat_id: int | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._owner_chat_id = owner_chat_id
 
     async def __call__(
         self,
@@ -30,7 +36,12 @@ class ActivityTrackingMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         user = getattr(event, "from_user", None)
-        if user is not None and not user.is_bot and self._is_private_interaction(event):
+        if (
+            user is not None
+            and not user.is_bot
+            and (self._owner_chat_id is None or int(user.id) != self._owner_chat_id)
+            and self._is_private_interaction(event)
+        ):
             try:
                 await self._record(int(user.id))
             except Exception:

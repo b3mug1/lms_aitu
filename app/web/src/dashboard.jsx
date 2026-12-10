@@ -87,6 +87,9 @@ function Dashboard() {
   const [modal, setModal] = useState(null);
   const [modalReason, setModalReason] = useState("");
   const [modalBusy, setModalBusy] = useState(false);
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastText, setBroadcastText] = useState("");
+  const [broadcastBusy, setBroadcastBusy] = useState(false);
 
   const load = useCallback(async (key = token) => {
     const params = new URLSearchParams({ service, level, limit: "150" });
@@ -199,6 +202,27 @@ function Dashboard() {
     setModalReason("");
     setModal({ mode, targets });
   }
+  async function sendBroadcast(event) {
+    if (event) event.preventDefault();
+    const text = broadcastText.trim();
+    if (!text || broadcastBusy) return;
+    setBroadcastBusy(true);
+    setFeedback("Отправляю объявление…");
+    try {
+      const result = await api("/admin/api/broadcast", token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text }),
+      });
+      setBroadcastOpen(false);
+      setBroadcastText("");
+      setFeedback(`Объявление отправлено: ${result.sent} из ${result.targeted}`);
+    } catch (err) {
+      setFeedback(err.message);
+    } finally {
+      setBroadcastBusy(false);
+    }
+  }
   const users = data?.users.users || [];
   const shownUsers = users.filter((user) => `${user.fullname || ""} ${user.group || ""} ${user.telegram_user_id}`.toLowerCase().includes(filter.toLowerCase()));
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -237,6 +261,13 @@ function Dashboard() {
       <article className="metric-card"><span>СИНХРОНИЗАЦИЯ</span><strong className={data.logs.sync.consecutive_errors ? "text-red" : "text-green"}>{data.logs.sync.consecutive_errors ? "СБОЙ" : "ШТАТНО"}</strong><small>{data.logs.sync.active_mode || "режим не задан"}</small></article>
       <article className="metric-card"><span>ПОСЛЕДНИЙ УСПЕХ</span><strong className="metric-time">{fmtTime(data.logs.sync.last_success_at)}</strong><small>опрос Moodle</small></article>
     </section>
+    {data.metrics.server && <section className="server-strip">
+      <span>СЕРВЕР:</span>
+      <span>RAM <b>{data.metrics.server.ram_total_mb ? `${data.metrics.server.ram_used_mb} / ${data.metrics.server.ram_total_mb} МБ (${data.metrics.server.ram_percent}%)` : "—"}</b></span>
+      <span>Диск <b>{data.metrics.server.disk_used_gb} / {data.metrics.server.disk_total_gb} ГБ ({data.metrics.server.disk_percent}%)</b></span>
+      <span>PostgreSQL <b className={data.metrics.server.postgres_ok ? "text-green" : "text-red"}>{data.metrics.server.postgres_ok ? "OK" : "СБОЙ"}</b></span>
+      <span>Redis <b className={data.metrics.server.redis_ok === true ? "text-green" : data.metrics.server.redis_ok === false ? "text-red" : ""}>{data.metrics.server.redis_ok === true ? "OK" : data.metrics.server.redis_ok === false ? "СБОЙ" : "ВЫКЛ"}</b></span>
+    </section>}
     <section className="overview-grid">
       <article className="panel distribution"><div className="section-heading"><div><span className="eyebrow">ПОДКЛЮЧЕНИЯ</span><h2>Состав аудитории</h2></div></div>
         <Donut title="Устройства" value={withDevice} total={users.length} color="#a5ff5c" detail={`${users.length - withDevice} подключены вручную`} />
@@ -244,7 +275,7 @@ function Dashboard() {
       </article>
       <ActivityChart buckets={data.activity.buckets} />
     </section>
-    <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">АККАУНТЫ · {users.length}</span><h2>Студенты</h2></div><div className="user-actions"><input className="search" placeholder="Поиск по имени, группе, Telegram ID" value={filter} onChange={(event) => setFilter(event.target.value)} />{expired > 0 && <button className="button button-primary" onClick={() => remind()}>Напомнить всем · {expired}</button>}</div></div>
+    <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">АККАУНТЫ · {users.length}</span><h2>Студенты</h2></div><div className="user-actions"><input className="search" placeholder="Поиск по имени, группе, Telegram ID" value={filter} onChange={(event) => setFilter(event.target.value)} /><button className="button button-quiet" onClick={() => setBroadcastOpen(true)}>Объявление</button>{expired > 0 && <button className="button button-primary" onClick={() => remind()}>Напомнить всем · {expired}</button>}</div></div>
       {feedback && <div className="feedback">{feedback}</div>}
       {selectedUsers.length > 0 && <div className="bulk-bar"><span>Выбрано студентов: <b>{selectedUsers.length}</b></span><div className="bulk-actions">{selectedUsers.some((u) => !u.access_revoked) && <button className="button button-danger" onClick={() => openAccessModal("revoke", selectedUsers.filter((u) => !u.access_revoked))}>Отозвать выбранных</button>}{selectedUsers.some((u) => u.access_revoked) && <button className="button button-primary" onClick={() => openAccessModal("restore", selectedUsers.filter((u) => u.access_revoked))}>Вернуть выбранных</button>}<button className="button button-quiet" onClick={() => setSelectedIds([])}>Снять выбор</button></div></div>}
       <div className="table-wrap"><table><thead><tr><th className="check-col"><input className="row-check" type="checkbox" aria-label="Выбрать всех" checked={allShownSelected} onChange={toggleAllShown} /></th><th>СТУДЕНТ</th><th>TELEGRAM</th><th>MOODLE</th><th>УСТРОЙСТВО</th><th>СЕССИЯ</th><th>ДОСТУП</th><th>АКТИВНОСТЬ</th><th /></tr></thead><tbody>{shownUsers.map((user) => <tr key={user.telegram_user_id} className={selectedSet.has(user.telegram_user_id) ? "row-selected" : ""}><td className="check-col"><input className="row-check" type="checkbox" aria-label={`Выбрать ${user.fullname || user.telegram_user_id}`} checked={selectedSet.has(user.telegram_user_id)} onChange={() => toggleUserSelection(user.telegram_user_id)} /></td><td><strong>{user.fullname || "Студент"}</strong><small>{user.group || "Группа не указана"}</small></td><td className="mono">{user.telegram_user_id}</td><td className="mono">{user.moodle_user_id || "—"}</td><td><span className={`tag ${user.has_device ? "tag-green" : ""}`}>{user.has_device ? "РАСШИРЕНИЕ" : "РУЧНОЕ"}</span></td><td><span className={`tag ${user.session_expired ? "tag-red" : "tag-green"}`}>{user.session_expired ? "ИСТЕКЛА" : "АКТИВНА"}</span></td><td><span className={`tag ${user.access_revoked ? "tag-red" : "tag-green"}`}>{user.access_revoked ? "ОТОЗВАН" : "АКТИВЕН"}</span></td><td>{fmtDate(user.last_activity_at)}</td><td><div className="row-actions">{user.session_expired && !user.access_revoked && <button className="button button-quiet" onClick={() => remind(user.telegram_user_id)}>Напомнить</button>}{user.access_revoked ? <button className="button button-quiet" onClick={() => openAccessModal("restore", [user])}>Вернуть доступ</button> : <button className="button button-danger" onClick={() => openAccessModal("revoke", [user])}>Отозвать доступ</button>}</div></td></tr>)}</tbody></table>{shownUsers.length === 0 && <div className="empty">Подключённых аккаунтов пока нет.</div>}</div>
@@ -262,6 +293,14 @@ function Dashboard() {
       <ul className="modal-list">{modal.targets.map((user) => <li key={user.telegram_user_id}><strong>{user.fullname || "Студент"}</strong><span className="mono">{user.telegram_user_id}</span></li>)}</ul>
       {modal.mode === "revoke" && <input className="modal-input" placeholder="Причина (необязательно)" value={modalReason} onChange={(event) => setModalReason(event.target.value)} maxLength={200} />}
       <div className="modal-actions"><button type="button" className="button button-quiet" disabled={modalBusy} onClick={() => setModal(null)}>Отмена</button><button type="submit" className={`button ${modal.mode === "revoke" ? "button-danger" : "button-primary"}`} disabled={modalBusy}>{modalBusy ? "Выполняю…" : modal.mode === "revoke" ? "Подтвердить отзыв" : "Вернуть доступ"}</button></div>
+    </form></div>}
+    {broadcastOpen && <div className="modal-backdrop" onClick={() => !broadcastBusy && setBroadcastOpen(false)}><form className="modal-card" onSubmit={sendBroadcast} onClick={(event) => event.stopPropagation()}>
+      <span className="eyebrow">МАССОВАЯ РАССЫЛКА</span>
+      <h3>Объявление студентам</h3>
+      <p>Сообщение получат все активные подключённые студенты ({users.filter((u) => !u.access_revoked).length}).</p>
+      <textarea className="modal-textarea" placeholder="Введите текст объявления…" value={broadcastText} onChange={(event) => setBroadcastText(event.target.value)} maxLength={3500} required />
+      {broadcastText.trim() && <div className="modal-preview">{broadcastText.trim()}</div>}
+      <div className="modal-actions"><button type="button" className="button button-quiet" disabled={broadcastBusy} onClick={() => setBroadcastOpen(false)}>Отмена</button><button type="submit" className="button button-primary" disabled={broadcastBusy || !broadcastText.trim()}>{broadcastBusy ? "Отправляю…" : "Отправить всем"}</button></div>
     </form></div>}
     <footer>MOODLE NOTIFIER <span>Данные панели защищены ключом администратора</span>{error && <span className="text-red">{error}</span>}</footer>
   </main>;

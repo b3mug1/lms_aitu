@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import shutil
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -155,6 +156,10 @@ class RevokeUserRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=255)
 
 
+class BroadcastRequest(BaseModel):
+    message: Annotated[str, Field(min_length=1, max_length=3500)]
+
+
 async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, str]:
     if not is_valid_cookie_format(cookie):
         raise HTTPException(400, "Invalid Moodle session")
@@ -289,6 +294,54 @@ async def send_telegram_bot_message(
         return False
 
 
+async def _read_server_health(redis_client) -> dict[str, object]:
+    """Collect lightweight host disk, RAM, and Redis health metrics."""
+    disk = shutil.disk_usage("/")
+    disk_total_gb = round(disk.total / (1024**3), 1)
+    disk_used_gb = round(disk.used / (1024**3), 1)
+    disk_percent = round(disk.used * 100 / disk.total, 1) if disk.total else 0.0
+
+    ram_total_mb: int | None = None
+    ram_used_mb: int | None = None
+    ram_percent: float | None = None
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        try:
+            values: dict[str, int] = {}
+            for line in meminfo.read_text(encoding="utf-8").splitlines():
+                if ":" in line:
+                    key, rest = line.split(":", 1)
+                    parts = rest.strip().split()
+                    if parts and parts[0].isdigit():
+                        values[key] = int(parts[0])
+            if "MemTotal" in values and "MemAvailable" in values:
+                total_kb = values["MemTotal"]
+                used_kb = max(0, total_kb - values["MemAvailable"])
+                ram_total_mb = round(total_kb / 1024)
+                ram_used_mb = round(used_kb / 1024)
+                ram_percent = round(used_kb * 100 / total_kb, 1) if total_kb else 0.0
+        except OSError:
+            pass
+
+    redis_ok: bool | None = None
+    if redis_client is not None:
+        try:
+            redis_ok = bool(await redis_client.ping())
+        except Exception:
+            redis_ok = False
+
+    return {
+        "disk_total_gb": disk_total_gb,
+        "disk_used_gb": disk_used_gb,
+        "disk_percent": disk_percent,
+        "ram_total_mb": ram_total_mb,
+        "ram_used_mb": ram_used_mb,
+        "ram_percent": ram_percent,
+        "postgres_ok": True,
+        "redis_ok": redis_ok,
+    }
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     if not settings.moodle_device_api_url or not settings.moodle_cookie_encryption_key:
@@ -402,6 +455,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "active_users": int(active_users or 0),
                 "connected_accounts": int(connected_accounts or 0),
                 "activity_window_seconds": int(_ACTIVITY_WINDOW.total_seconds()),
+                "server": await _read_server_health(redis_client),
                 "updated_at": now.isoformat(),
             },
             headers={"Cache-Control": "no-store"},
@@ -748,6 +802,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "sent": sent,
                 "failed": failed,
             },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @api.post("/admin/api/broadcast", include_in_schema=False)
+    async def dashboard_broadcast(
+        payload: BroadcastRequest,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        text = payload.message.strip()
+        if not text:
+            raise HTTPException(422, "Message cannot be empty")
+        async with factory() as session:
+            user_ids = list(
+                (
+                    await session.scalars(
+                        select(MoodleUserAccountModel.telegram_user_id).where(
+                            MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id,
+                            ~MoodleUserAccountModel.telegram_user_id.in_(
+                                select(RevokedBotUserModel.telegram_user_id)
+                            ),
+                        )
+                    )
+                ).all()
+            )
+        sent = 0
+        failed = 0
+        for uid in user_ids:
+            ok = await send_telegram_bot_message(settings, uid, text)
+            if ok:
+                sent += 1
+            else:
+                failed += 1
+            await asyncio.sleep(0.04)
+        logger.info("Admin broadcast sent (targeted=%d, sent=%d, failed=%d)", len(user_ids), sent, failed)
+        return JSONResponse(
+            {"targeted": len(user_ids), "sent": sent, "failed": failed},
             headers={"Cache-Control": "no-store"},
         )
 

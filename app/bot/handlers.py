@@ -334,7 +334,9 @@ def create_bot_router(
     def _user_state_key(user_id: int) -> str:
         return f"{db_scope}:{user_id}"
 
-    activity_middleware = ActivityTrackingMiddleware(session_factory)
+    activity_middleware = ActivityTrackingMiddleware(
+        session_factory, owner_chat_id=settings.telegram_chat_id
+    )
     router.message.outer_middleware(activity_middleware)
     router.callback_query.outer_middleware(activity_middleware)
 
