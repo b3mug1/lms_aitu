@@ -129,6 +129,11 @@ _STRINGS: dict[str, dict[Language, str]] = {
         "ru": "Доступ к боту отозван администратором.",
         "en": "Access to the bot has been revoked.",
     },
+    "moodle_restored_students": {
+        "kk": "<b>Moodle-мен байланыс қалпына келтірілді</b>\n\nБот қайтадан қалыпты режимде жұмыс істеп тұр, бағалар мен дедлайндар туралы хабарламалар жалғасады.",
+        "ru": "<b>Подключение к Moodle восстановлено</b>\n\nБот снова работает в штатном режиме, уведомления об оценках и дедлайнах возобновлены.",
+        "en": "<b>Moodle connection restored</b>\n\nThe bot is back to normal operation and notifications have resumed.",
+    },
     "personal_not_configured": {
         "kk": "<b>Функция бапталмаған</b>\n\nЖеке Moodle аккаунттарын қосу әкімші тарапынан әлі іске қосылмаған.",
         "ru": "<b>Функция не настроена</b>\n\nПодключение личных учётных записей Moodle в настоящее время не активировано администратором.",

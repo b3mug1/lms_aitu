@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Protocol
 
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
@@ -16,6 +16,8 @@ from app.lms.base import GradeDTO, LMSClient, LMSError, LMSSnapshot
 from app.lms.client import AutoMoodleClient
 from app.notifications.attendance import diff_attendance, grade_percentage, is_attendance_grade
 from app.notifications.course_files import diff_course_files
+from app.core.i18n import t
+from app.core.user_preferences import load_preferences_map
 from app.notifications.formatter import (
     format_deadline_changed,
     format_deadline_reminder,
@@ -24,7 +26,7 @@ from app.notifications.formatter import (
     format_sync_error,
     format_welcome_message,
 )
-from app.storage.models import GradeModel, SyncStateModel, as_utc
+from app.storage.models import GradeModel, MoodleUserAccountModel, RevokedBotUserModel, SyncStateModel, as_utc
 from app.storage.repository import LMSRepository
 
 logger = logging.getLogger(__name__)
@@ -136,6 +138,40 @@ class SyncService:
             if not report.ok or report.skipped:
                 self._lms.update_session_cookie(previous_cookie)  # type: ignore[attr-defined]
             return report
+
+    async def _notify_students_on_recovery(self) -> None:
+        bot = getattr(self._sender, "_bot", None)
+        if bot is None:
+            return
+        async with self._session_factory() as session:
+            student_ids = list(
+                (
+                    await session.scalars(
+                        select(MoodleUserAccountModel.telegram_user_id).where(
+                            MoodleUserAccountModel.telegram_user_id != self._settings.telegram_chat_id,
+                            ~MoodleUserAccountModel.telegram_user_id.in_(
+                                select(RevokedBotUserModel.telegram_user_id)
+                            ),
+                        )
+                    )
+                ).all()
+            )
+        if not student_ids:
+            return
+        prefs_map = await load_preferences_map(
+            self._settings, self._session_factory, student_ids
+        )
+        for uid in student_ids:
+            lang = prefs_map[uid].language if uid in prefs_map else "ru"
+            try:
+                await bot.send_message(
+                    chat_id=uid,
+                    text=t("moodle_restored_students", lang),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                logger.debug("Failed to send recovery notice to student %s", uid)
+            await asyncio.sleep(0.04)
 
     async def sync_once(self, trigger: str = "poll") -> SyncReport:
         async with self._lock:
@@ -407,6 +443,7 @@ class SyncService:
                     )
                 except Exception:
                     logger.warning("Failed to send recovery notice to Telegram")
+                await self._notify_students_on_recovery()
 
         logger.info(
             "Sync (%s) finished: courses=%d assignments=%d grades=%d sent=%d",
@@ -417,3 +454,37 @@ class SyncService:
             report.notifications_sent,
         )
         return report
+
+    async def _notify_students_on_recovery(self) -> None:
+        bot = getattr(self._sender, "_bot", None)
+        if bot is None:
+            return
+        async with self._session_factory() as session:
+            student_ids = list(
+                (
+                    await session.scalars(
+                        select(MoodleUserAccountModel.telegram_user_id).where(
+                            MoodleUserAccountModel.telegram_user_id != self._settings.telegram_chat_id,
+                            ~MoodleUserAccountModel.telegram_user_id.in_(
+                                select(RevokedBotUserModel.telegram_user_id)
+                            ),
+                        )
+                    )
+                ).all()
+            )
+        if not student_ids:
+            return
+        prefs_map = await load_preferences_map(
+            self._settings, self._session_factory, student_ids
+        )
+        for uid in student_ids:
+            lang = prefs_map[uid].language if uid in prefs_map else "ru"
+            try:
+                await bot.send_message(
+                    chat_id=uid,
+                    text=t("moodle_restored_students", lang),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                logger.debug("Failed to send recovery notice to student %s", uid)
+            await asyncio.sleep(0.04)
