@@ -1,1 +1,0 @@
-2026-12-09T18:27:15Z | ERROR    | app.lms.moodle_web | Traceback (most recent call last): File "app/lms/moodle_web.py", line 10 | KeyError: "rows"

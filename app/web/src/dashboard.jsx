@@ -13,6 +13,12 @@ async function api(path, token, options = {}) {
     cache: "no-store",
   });
   if (response.status === 401) throw new Error("Ключ доступа не подошёл");
+  if (response.status === 404) {
+    if (path === "/admin/api/notify-expired") {
+      throw new Error("Отправка напоминаний недоступна: сервер не нашёл маршрут запроса.");
+    }
+    throw new Error("Панель не настроена на сервере.");
+  }
   if (!response.ok) throw new Error(`Сервер ответил HTTP ${response.status}`);
   return response.json();
 }

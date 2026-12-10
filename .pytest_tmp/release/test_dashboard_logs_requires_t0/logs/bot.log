@@ -1,2 +1,0 @@
-2026-12-09T10:00:00Z | INFO     | app.main | Sync started with MoodleSession=secret123
-2026-12-09T10:00:02Z | ERROR    | app.notifications.service | Moodle sync failed

@@ -45,7 +45,7 @@ jobs:
         run: python -m pytest -q
 
       - name: Package release
-        run: tar -czf /tmp/moodle-notifier-release.tar.gz app pyproject.toml README.md .env.example scripts docker-compose.yml Dockerfile
+        run: tar --exclude=app/web/node_modules -czf /tmp/moodle-notifier-release.tar.gz app pyproject.toml README.md .env.example scripts docker-compose.yml Dockerfile
 
       - name: Deploy and verify services
         env:

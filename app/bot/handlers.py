@@ -2115,23 +2115,25 @@ def create_bot_router(
             format_sync_status(state, prefs.tz_info(settings.tz_info), lang=lang)
         )
 
-    async def begin_feedback(message: Message) -> None:
+    async def begin_feedback(message: Message, *, inline: bool = False) -> None:
         if message.chat.type != "private" or message.from_user is None:
             await message.answer(t("use_private_chat", "ru"))
             return
         prefs = await _get_prefs(message.from_user.id)
         lang = prefs.language
-        await message.answer(
-            t("feedback_choose_type", lang),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [
-                    InlineKeyboardButton(text=t("feedback_suggestion", lang), callback_data="feedback:type:suggestion", style="success"),
-                    InlineKeyboardButton(text=t("feedback_complaint", lang), callback_data="feedback:type:complaint", style="primary"),
-                ],
-                [InlineKeyboardButton(text=t("feedback_other", lang), callback_data="feedback:type:other")],
-                [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="feedback:cancel")],
-            ]),
-        )
+        text = t("feedback_choose_type", lang)
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text=t("feedback_suggestion", lang), callback_data="feedback:type:suggestion", style="success"),
+                InlineKeyboardButton(text=t("feedback_complaint", lang), callback_data="feedback:type:complaint", style="primary"),
+            ],
+            [InlineKeyboardButton(text=t("feedback_other", lang), callback_data="feedback:type:other")],
+            [InlineKeyboardButton(text=t("btn_cancel", lang), callback_data="feedback:cancel")],
+        ])
+        if inline:
+            await _edit_menu_screen(message, text, markup)
+        else:
+            await message.answer(text, reply_markup=markup)
 
     @router.message(Command("feedback"))
     async def cmd_feedback(message: Message) -> None:
@@ -2154,7 +2156,10 @@ def create_bot_router(
         if len(action) == 2 and action[1] == "cancel":
             _pending_feedback.pop(key, None)
             prefs = await _get_prefs(callback.from_user.id)
-            await msg.edit_text(t("feedback_cancelled", prefs.language))
+            await msg.edit_text(
+                t("feedback_cancelled", prefs.language),
+                reply_markup=build_main_menu(prefs.language),
+            )
             await callback.answer()
             return
         await callback.answer()
@@ -2219,7 +2224,7 @@ def create_bot_router(
         elif action == "connect_device":
             await cmd_connect_device(actor_msg, inline=True)
         elif action == "request":
-            await begin_feedback(actor_msg)
+            await begin_feedback(actor_msg, inline=True)
         elif action == "help":
             await cmd_help(actor_msg, inline=True)
 
