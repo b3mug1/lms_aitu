@@ -203,7 +203,6 @@ async def test_bot_commands_and_chat_authorization(
     assert "Предметы" in tg_session.sent_texts[-1][1]
     assert isinstance(tg_session.sent_markups[-1], InlineKeyboardMarkup)
     assert tg_session.sent_markups[-1] == MAIN_MENU
-    assert tg_session.sent_markups[-2].remove_keyboard is True
 
     # 2. Authorized user runs /check -> bootstrap + deadline reminder + summary
     tg_session.sent_texts.clear()

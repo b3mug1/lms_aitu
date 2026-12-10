@@ -23,7 +23,6 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     MenuButtonWebApp,
     Message,
-    ReplyKeyboardRemove,
     WebAppInfo,
 )
 from pydantic import SecretStr
@@ -769,34 +768,33 @@ def create_bot_router(
                     and not await _is_authorized_message(message)
                 ):
                     return
-                if not inline:
-                    await message.answer("\u2063", reply_markup=ReplyKeyboardRemove())
-                prefs = await _get_prefs(message.from_user.id if message.from_user else None)
+                if message.from_user is not None:
+                    prefs, connected = await asyncio.gather(
+                        _get_prefs(message.from_user.id),
+                        user_account_exists(session_factory, message.from_user.id),
+                    )
+                else:
+                    prefs = await _get_prefs(None)
+                    connected = False
                 lang = prefs.language
-                connected = bool(
-                    message.from_user
-                    and await user_account_exists(session_factory, message.from_user.id)
-                )
-                if not inline:
-                    await sync_university_map_menu_button(message.bot, message.chat.id, settings, lang)
                 text, markup = await _render_start_menu(lang, is_owner=False, connected=connected)
                 await respond(message, text, reply_markup=markup)
+                if not inline and message.bot is not None:
+                    await sync_university_map_menu_button(message.bot, message.chat.id, settings, lang)
                 return
             if not await _is_authorized_message(message):
                 return
-            if not inline:
-                await message.answer("\u2063", reply_markup=ReplyKeyboardRemove())
             owner_prefs = await _get_prefs(
                 message.from_user.id if message.from_user else settings.telegram_chat_id
             )
-            if not inline:
-                await sync_university_map_menu_button(
-                    message.bot, message.chat.id, settings, owner_prefs.language
-                )
             text, markup = await _render_start_menu(
                 owner_prefs.language, is_owner=True, connected=True
             )
             await respond(message, text, reply_markup=markup)
+            if not inline and message.bot is not None:
+                await sync_university_map_menu_button(
+                    message.bot, message.chat.id, settings, owner_prefs.language
+                )
             return
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
             if settings.moodle_cookie_encryption_key is None:
