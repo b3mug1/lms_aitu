@@ -5,6 +5,7 @@ export const MOODLE_DASHBOARD_URL = `${MOODLE_ORIGIN}/my/`;
 export const API_BASE_URL = "https://moodle-api.b3mug1.dev";
 export const API_PAIR_URL = `${API_BASE_URL}/v1/pair`;
 export const API_SESSION_URL = `${API_BASE_URL}/v1/session`;
+export const API_SNAPSHOT_URL = `${API_BASE_URL}/v1/snapshot`;
 
 export const MOODLE_COOKIE_NAME = "MoodleSession";
 export const MOODLE_COOKIE_PATH = "/";

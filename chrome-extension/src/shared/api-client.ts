@@ -1,4 +1,4 @@
-import { API_PAIR_URL, API_SESSION_URL, REQUEST_TIMEOUT_MS } from "./constants.ts";
+import { API_PAIR_URL, API_SESSION_URL, API_SNAPSHOT_URL, REQUEST_TIMEOUT_MS } from "./constants.ts";
 import { sanitizeText } from "./sanitize.ts";
 
 export type ApiErrorKind =
@@ -24,6 +24,7 @@ export class ApiError extends Error {
 export interface DeviceApiClient {
   pairDevice(pairingCode: string, cookie: string): Promise<string>;
   pushSession(deviceToken: string, cookie: string): Promise<void>;
+  pushSnapshot?(deviceToken: string, moodleUserId: number | null, snapshot: unknown): Promise<void>;
 }
 
 async function readSafeDetail(
@@ -168,6 +169,31 @@ export function createDeviceApiClient(
 
     async pushSession(deviceToken: string, cookie: string): Promise<void> {
       await postJson(API_SESSION_URL, deviceToken, cookie, false);
+    },
+
+    async pushSnapshot(
+      deviceToken: string,
+      moodleUserId: number | null,
+      snapshot: unknown,
+    ): Promise<void> {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(API_SNAPSHOT_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${deviceToken}`,
+          },
+          body: JSON.stringify({ moodle_user_id: moodleUserId, snapshot }),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          throw classifyHttpError(response.status, "", false);
+        }
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

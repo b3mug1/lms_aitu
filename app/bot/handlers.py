@@ -622,7 +622,14 @@ def create_bot_router(
             )
             if cached is not None:
                 return cached
-        snapshot = await _fetch_snapshot(cookie)
+        try:
+            snapshot = await _fetch_snapshot(cookie)
+        except LMSConnectionError:
+            if redis_client is not None:
+                raw = await redis_client.get(f"moodle:device_snapshot:{db_scope}:{user_id}")
+                if raw is not None:
+                    return LMSSnapshot.model_validate_json(raw)
+            raise
         await aset_cached_snapshot(
             settings.database_url, user_id, cookie, snapshot, redis_client=redis_client
         )

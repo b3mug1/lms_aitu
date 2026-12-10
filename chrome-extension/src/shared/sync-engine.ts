@@ -7,6 +7,7 @@ import {
   REQUEST_TIMEOUT_MS,
 } from "./constants.ts";
 import { readMoodleSessionCookie, type CookieStoreAdapter } from "./cookies.ts";
+import { collectBrowserMoodleSnapshot } from "./moodle-scraper.ts";
 import { extractMoodleConfig, isMoodleLoginPage } from "./moodle-parser.ts";
 import { isValidPairingCode, sanitizeText } from "./sanitize.ts";
 import {
@@ -481,6 +482,20 @@ export class SyncCoordinator {
 
       try {
         await this.apiClient.pushSession(current.deviceToken, freshCookie);
+        if (this.apiClient.pushSnapshot) {
+          try {
+            const snapshot = await collectBrowserMoodleSnapshot();
+            if (snapshot) {
+              await this.apiClient.pushSnapshot(
+                current.deviceToken,
+                current.moodleUserId,
+                snapshot,
+              );
+            }
+          } catch {
+            // Snapshot collection is best-effort and must not fail session sync.
+          }
+        }
         const syncedAt = this.nowIso();
         const next: LocalStorageData = {
           ...current,

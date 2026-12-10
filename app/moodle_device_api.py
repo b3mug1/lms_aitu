@@ -42,6 +42,7 @@ from app.core.user_sessions import (
     restore_user_access,
     revoke_user_access,
 )
+from app.lms.base import LMSSnapshot
 from app.lms.moodle_web import extract_sesskey, get_moodle_session_cookie, is_login_page
 from app.storage.models import (
     MoodleDeviceModel,
@@ -56,6 +57,7 @@ from app.storage.models import (
 )
 
 _MAX_REQUEST_BODY_BYTES = 8192
+_MAX_SNAPSHOT_BODY_BYTES = 262_144
 _MAX_MOODLE_HTML_BYTES = 2_000_000
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX_REQUESTS = 30
@@ -110,13 +112,18 @@ class _RequestBodyLimit:
             await self.app(scope, receive, send)
             return
 
+        max_bytes = (
+            _MAX_SNAPSHOT_BODY_BYTES
+            if scope.get("path") == "/v1/snapshot"
+            else _MAX_REQUEST_BODY_BYTES
+        )
         body = bytearray()
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
                 return
             chunk = message.get("body", b"")
-            if len(body) + len(chunk) > _MAX_REQUEST_BODY_BYTES:
+            if len(body) + len(chunk) > max_bytes:
                 response = JSONResponse(
                     {"detail": "Payload too large"}, status_code=413,
                     headers={"Cache-Control": "no-store"},
@@ -158,6 +165,11 @@ class RevokeUserRequest(BaseModel):
 
 class BroadcastRequest(BaseModel):
     message: Annotated[str, Field(min_length=1, max_length=3500)]
+
+
+class DeviceSnapshotPayload(BaseModel):
+    moodle_user_id: int | None = None
+    snapshot: LMSSnapshot
 
 
 async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, str]:
@@ -947,5 +959,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def refresh(payload: SessionUpdate, authorization: Annotated[str, Header()] = "") -> Response:
         await persist(payload, authorization, pairing=False)
         return Response(status_code=204)
+
+    @api.post("/v1/snapshot")
+    async def ingest_snapshot(
+        payload: DeviceSnapshotPayload,
+        authorization: Annotated[str, Header()] = "",
+    ) -> JSONResponse:
+        match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", authorization)
+        if not match:
+            raise HTTPException(401, "Invalid device authorization")
+        digest = device_digest(match.group(1))
+        if not await rate_store.allow_sliding_window(
+            "api_token",
+            digest,
+            limit=_RATE_LIMIT_MAX_TOKEN_REQUESTS,
+            window_seconds=_RATE_LIMIT_WINDOW_SECONDS,
+        ):
+            raise HTTPException(429, "Too many requests")
+        async with factory() as session:
+            device = await session.scalar(
+                select(MoodleDeviceModel).where(MoodleDeviceModel.device_hash == digest)
+            )
+            revoked = (
+                await session.get(RevokedBotUserModel, device.telegram_user_id) is not None
+                if device is not None
+                else False
+            )
+        if revoked:
+            raise HTTPException(403, "Bot access revoked")
+        if device is None or device.telegram_user_id == settings.telegram_chat_id:
+            raise HTTPException(401, "Invalid or expired device authorization")
+        if (
+            payload.moodle_user_id is not None
+            and device.moodle_user_id is not None
+            and payload.moodle_user_id != device.moodle_user_id
+        ):
+            raise HTTPException(409, "Sign in to the originally paired Moodle account")
+
+        snap = payload.snapshot
+        now = datetime.now(timezone.utc)
+        async with factory.begin() as session:
+            account = await session.get(
+                MoodleUserAccountModel, device.telegram_user_id, with_for_update=True
+            )
+            if account is not None:
+                account.expired_notified = False
+                if snap.user_fullname:
+                    account.user_fullname = snap.user_fullname[:255]
+                if snap.user_group:
+                    account.user_group = snap.user_group[:64]
+                if snap.user_barcode:
+                    account.user_barcode = snap.user_barcode[:64]
+            state = await session.get(
+                PersonalSyncStateModel, device.telegram_user_id, with_for_update=True
+            )
+            if state is None:
+                session.add(
+                    PersonalSyncStateModel(
+                        telegram_user_id=device.telegram_user_id,
+                        last_checked_at=now,
+                    )
+                )
+            else:
+                state.last_checked_at = now
+
+        if redis_client is not None:
+            from hashlib import sha256
+
+            db_scope = sha256(settings.database_url.encode("utf-8")).hexdigest()[:12]
+            await redis_client.set(
+                f"moodle:device_snapshot:{db_scope}:{device.telegram_user_id}",
+                snap.model_dump_json(),
+                ex=7 * 86400,
+            )
+
+        logger.info(
+            "Device snapshot ingested (telegram_user_id=%s, courses=%d, assignments=%d)",
+            device.telegram_user_id,
+            len(snap.courses),
+            len(snap.assignments),
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "courses": len(snap.courses),
+                "assignments": len(snap.assignments),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     return api
