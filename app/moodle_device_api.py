@@ -173,6 +173,7 @@ async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, s
     async with httpx.AsyncClient(
         cookies=cookies,
         verify=settings.ssl_verify,
+        proxy=settings.moodle_proxy_url.get_secret_value() if settings.moodle_proxy_url else None,
         timeout=attempt_timeout,
         follow_redirects=True,
         headers={

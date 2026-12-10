@@ -434,7 +434,10 @@ async def sync_personal_accounts(
 
     semaphore = asyncio.Semaphore(_PERSONAL_SYNC_CONCURRENCY)
     deadline = monotonic() + _PERSONAL_SYNC_BUDGET_SECONDS
-    shared_transport = create_shared_transport(settings.ssl_verify)
+    shared_transport = create_shared_transport(
+        settings.ssl_verify,
+        proxy_url=settings.moodle_proxy_url.get_secret_value() if settings.moodle_proxy_url else None,
+    )
     try:
         outcomes = await asyncio.gather(
             *(

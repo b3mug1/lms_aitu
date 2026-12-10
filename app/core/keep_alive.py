@@ -110,6 +110,8 @@ async def _touch_single_user(
         }
         if http_transport is not None:
             client_kwargs["transport"] = BorrowedAsyncTransport(http_transport)
+        elif settings.moodle_proxy_url is not None:
+            client_kwargs["proxy"] = settings.moodle_proxy_url.get_secret_value()
         try:
             async with httpx.AsyncClient(**client_kwargs) as client:  # type: ignore[arg-type]
                 resp = await client.get(my_url)
@@ -248,7 +250,10 @@ async def keep_alive_all_student_sessions(
     )
     fallback_prefs = default_preferences(settings)
     semaphore = asyncio.Semaphore(5)
-    shared_transport = create_shared_transport(settings.ssl_verify)
+    shared_transport = create_shared_transport(
+        settings.ssl_verify,
+        proxy_url=settings.moodle_proxy_url.get_secret_value() if settings.moodle_proxy_url else None,
+    )
     try:
         results = await asyncio.gather(
             *(

@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     request_timeout_seconds: float = Field(default=25.0, ge=1.0)
     ssl_verify: bool = True
+    moodle_proxy_url: SecretStr | None = None
 
     # AI Error Monitoring & Guarded Level-3 Auto-Fix (TokenHarbor + GitHub CI)
     ai_enabled: bool = False

@@ -62,12 +62,18 @@ class BorrowedAsyncTransport(httpx.AsyncBaseTransport):
         return await self._transport.handle_async_request(request)
 
 
-def create_shared_transport(ssl_verify: bool = True) -> httpx.AsyncHTTPTransport:
+def create_shared_transport(
+    ssl_verify: bool = True,
+    proxy_url: str | None = None,
+) -> httpx.AsyncHTTPTransport:
     """Create a pooled async HTTP transport safe to share via BorrowedAsyncTransport."""
-    return httpx.AsyncHTTPTransport(
-        verify=ssl_verify,
-        limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
-    )
+    kwargs: dict[str, object] = {
+        "verify": ssl_verify,
+        "limits": httpx.Limits(max_connections=24, max_keepalive_connections=12),
+    }
+    if proxy_url:
+        kwargs["proxy"] = proxy_url
+    return httpx.AsyncHTTPTransport(**kwargs)  # type: ignore[arg-type]
 
 
 def extract_sesskey(html: str) -> str | None:
@@ -729,6 +735,8 @@ class MoodleWebClient:
             }
             if http_transport is not None:
                 client_kwargs["transport"] = BorrowedAsyncTransport(http_transport)
+            elif settings.moodle_proxy_url is not None:
+                client_kwargs["proxy"] = settings.moodle_proxy_url.get_secret_value()
             self._client = httpx.AsyncClient(**client_kwargs)
         if settings.moodle_session_cookie:
             self.update_session_cookie(settings.moodle_session_cookie.get_secret_value())
