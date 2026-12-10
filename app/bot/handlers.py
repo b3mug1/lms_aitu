@@ -221,10 +221,11 @@ async def _respond_menu(
     lang: str,
     inline: bool,
 ) -> None:
+    markup = _with_main_menu_back(lang, reply_markup)
     if inline:
-        await _edit_menu_screen(message, text, _with_main_menu_back(lang, reply_markup))
+        await _edit_menu_screen(message, text, markup)
     else:
-        await message.answer(text, reply_markup=reply_markup)
+        await message.answer(text, reply_markup=markup)
 
 
 async def _edit_menu_screen(
@@ -1701,7 +1702,7 @@ def create_bot_router(
         message: Message, text: str, *, lang: str, page: int | None, action: str
     ) -> None:
         if page is None:
-            await _reply_chunked(message, text)
+            await _reply_chunked(message, text, reply_markup=_with_main_menu_back(lang))
             return
         await _edit_menu_page(
             message,
@@ -1797,21 +1798,34 @@ def create_bot_router(
                     if len(nums) >= 3:
                         f_val = float(nums[2].replace(",", "."))
                         if not (0 <= m_val <= 100 and 0 <= e_val <= 100 and 0 <= f_val <= 100):
-                            await message.answer(t("scholarship_range_err", lang))
+                            await message.answer(
+                                t("scholarship_range_err", lang),
+                                reply_markup=_with_main_menu_back(lang),
+                            )
                             return
                         await message.answer(
-                            format_manual_full_grade(m_val, e_val, f_val, lang=lang)
+                            format_manual_full_grade(m_val, e_val, f_val, lang=lang),
+                            reply_markup=_with_main_menu_back(lang),
                         )
                         return
                     if not (0 <= m_val <= 100 and 0 <= e_val <= 100):
-                        await message.answer(t("scholarship_range_err", lang))
+                        await message.answer(
+                            t("scholarship_range_err", lang),
+                            reply_markup=_with_main_menu_back(lang),
+                        )
                         return
                     res = analyze_scholarship(m_val, e_val)
-                    await message.answer(format_manual_scholarship(res, lang=lang))
+                    await message.answer(
+                        format_manual_scholarship(res, lang=lang),
+                        reply_markup=_with_main_menu_back(lang),
+                    )
                     return
                 except ValueError:
                     pass
-            await message.answer(t("scholarship_usage", lang))
+            await message.answer(
+                t("scholarship_usage", lang),
+                reply_markup=_with_main_menu_back(lang),
+            )
             return
 
         personal, snapshot = await _personal_snapshot(message, prefs=prefs, inline=page is not None)
