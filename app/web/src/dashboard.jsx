@@ -51,21 +51,30 @@ function ActivityChart({ buckets = [] }) {
   </article>;
 }
 
+function getStoredToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return sessionStorage.getItem(TOKEN_KEY) || "";
+  }
+}
+
 function Login({ onLogin }) {
   const [key, setKey] = useState("");
+  const [remember, setRemember] = useState(true);
   const [error, setError] = useState("");
   async function submit(event) {
     event.preventDefault();
     setError("");
-    try { await onLogin(key); } catch (err) { setError(err.message || "Не удалось войти"); }
+    try { await onLogin(key, remember); } catch (err) { setError(err.message || "Не удалось войти"); }
   }
   return <main className="login-wrap"><div className="brand-mark">M</div><span className="eyebrow">MOODLE NOTIFIER / ADMIN</span><h1>Панель управления</h1><p>Состояние бота, активность и подключения Moodle.</p>
-    <form onSubmit={submit}><label htmlFor="admin-key">Ключ доступа</label><input id="admin-key" type="password" autoComplete="current-password" value={key} onChange={(event) => setKey(event.target.value)} required /><button className="button button-primary">Открыть панель</button>{error && <div className="error">{error}</div>}</form>
+    <form onSubmit={submit}><label htmlFor="admin-key">Ключ доступа</label><input id="admin-key" type="password" autoComplete="current-password" value={key} onChange={(event) => setKey(event.target.value)} required /><label className="login-remember"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />Запомнить сессию в этом браузере</label><button className="button button-primary">Открыть панель</button>{error && <div className="error">{error}</div>}</form>
   </main>;
 }
 
 function Dashboard() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) || "");
+  const [token, setToken] = useState(getStoredToken);
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
@@ -101,13 +110,24 @@ function Dashboard() {
   }, [token, load]);
 
   function signOut() {
+    try { localStorage.removeItem(TOKEN_KEY); } catch {}
     sessionStorage.removeItem(TOKEN_KEY);
     setToken("");
     setData(null);
   }
-  async function signIn(key) {
+  async function signIn(key, remember = true) {
     await load(key);
-    sessionStorage.setItem(TOKEN_KEY, key);
+    try {
+      if (remember) {
+        localStorage.setItem(TOKEN_KEY, key);
+        sessionStorage.removeItem(TOKEN_KEY);
+      } else {
+        sessionStorage.setItem(TOKEN_KEY, key);
+        localStorage.removeItem(TOKEN_KEY);
+      }
+    } catch {
+      sessionStorage.setItem(TOKEN_KEY, key);
+    }
     setToken(key);
   }
   async function remind(userId = null) {
