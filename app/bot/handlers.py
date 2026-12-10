@@ -6,9 +6,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from hashlib import sha256
 from html import escape
-from time import monotonic
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
 
 from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
@@ -45,10 +48,11 @@ from app.core.moodle_devices import (
     has_paired_device,
     save_pairing_message_id,
 )
+from app.core.redis_store import StateStore
 from app.core.snapshot_cache import (
-    get_cached_snapshot,
-    invalidate_user_snapshots,
-    set_cached_snapshot,
+    aget_cached_snapshot,
+    ainvalidate_user_snapshots,
+    aset_cached_snapshot,
 )
 from app.core.user_preferences import (
     LOOKAHEAD_DAY_CHOICES,
@@ -184,11 +188,6 @@ _PERSONAL_CHECK_COOLDOWN_SECONDS = 30.0
 _PERSONAL_CONNECT_COOLDOWN_SECONDS = 10.0
 _AWAITING_COOKIE_TTL_SECONDS = 1800.0
 _MENU_PROGRESS_TIMEOUT_SECONDS = 4.0
-_personal_check_timestamps: dict[tuple[str, int], float] = {}
-_personal_connect_timestamps: dict[tuple[str, int], float] = {}
-_awaiting_session_refresh: dict[tuple[str, int], float] = {}
-_pending_feedback: dict[tuple[str, int], tuple[str, float, int | None]] = {}
-_feedback_submission_times: dict[tuple[str, int], list[float]] = {}
 
 
 async def _reply_chunked(
@@ -325,9 +324,17 @@ def create_bot_router(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     sync_service: SyncService,
+    *,
+    redis_client: Redis | None = None,
 ) -> Router:
     """Create aiogram Router restricted to the configured Telegram chat."""
     router = Router(name="moodle_notifier")
+    state_store = StateStore(redis_client)
+    db_scope = sha256(settings.database_url.encode("utf-8")).hexdigest()[:12]
+
+    def _user_state_key(user_id: int) -> str:
+        return f"{db_scope}:{user_id}"
+
     activity_middleware = ActivityTrackingMiddleware(session_factory)
     router.message.outer_middleware(activity_middleware)
     router.callback_query.outer_middleware(activity_middleware)
@@ -342,8 +349,8 @@ def create_bot_router(
             from_user = getattr(event, "from_user", None)
             if from_user is not None and from_user.id != settings.telegram_chat_id:
                 if await is_user_access_revoked(session_factory, from_user.id):
-                    _pending_feedback.pop((settings.database_url, from_user.id), None)
-                    _awaiting_session_refresh.pop((settings.database_url, from_user.id), None)
+                    await state_store.delete("pending_feedback", _user_state_key(from_user.id))
+                    await state_store.delete("await_cookie", _user_state_key(from_user.id))
                     prefs = await load_user_preferences(settings, session_factory, from_user.id)
                     if isinstance(event, CallbackQuery):
                         await event.answer(
@@ -359,30 +366,16 @@ def create_bot_router(
     router.message.outer_middleware(revoked_middleware)
     router.callback_query.outer_middleware(revoked_middleware)
 
-    def _prune_awaiting_cookies(now_mono: float) -> None:
-        expired = [k for k, deadline in _awaiting_session_refresh.items() if deadline <= now_mono]
-        for key in expired:
-            _awaiting_session_refresh.pop(key, None)
-
-    def _set_awaiting_cookie(user_id: int) -> None:
-        now_mono = monotonic()
-        _prune_awaiting_cookies(now_mono)
-        _awaiting_session_refresh[(settings.database_url, user_id)] = (
-            now_mono + _AWAITING_COOKIE_TTL_SECONDS
+    async def _set_awaiting_cookie(user_id: int) -> None:
+        await state_store.set_cooldown(
+            "await_cookie", _user_state_key(user_id), _AWAITING_COOKIE_TTL_SECONDS
         )
 
-    def _clear_awaiting_cookie(user_id: int) -> None:
-        _awaiting_session_refresh.pop((settings.database_url, user_id), None)
+    async def _clear_awaiting_cookie(user_id: int) -> None:
+        await state_store.delete("await_cookie", _user_state_key(user_id))
 
-    def _is_awaiting_cookie(user_id: int) -> bool:
-        key = (settings.database_url, user_id)
-        deadline = _awaiting_session_refresh.get(key)
-        if deadline is None:
-            return False
-        if deadline <= monotonic():
-            _awaiting_session_refresh.pop(key, None)
-            return False
-        return True
+    async def _is_awaiting_cookie(user_id: int) -> bool:
+        return await state_store.get_cooldown_remaining("await_cookie", _user_state_key(user_id)) > 0
 
     async def _get_prefs(user_id: int | None) -> UserPreferences:
         if user_id is None:
@@ -405,7 +398,9 @@ def create_bot_router(
         cookie = await load_user_cookie(settings, session_factory, user_id)
         if cookie is None:
             return []
-        cached = get_cached_snapshot(settings.database_url, user_id, cookie)
+        cached = await aget_cached_snapshot(
+            settings.database_url, user_id, cookie, redis_client=redis_client
+        )
         if cached is not None:
             return cached.courses
         try:
@@ -462,13 +457,13 @@ def create_bot_router(
             await message.answer(t("personal_not_configured", lang))
             return False
 
-        connect_key = (settings.database_url, user_id)
-        now_mono = monotonic()
-        last_connect = _personal_connect_timestamps.get(connect_key)
-        if last_connect is not None and (now_mono - last_connect) < _PERSONAL_CONNECT_COOLDOWN_SECONDS:
+        state_key = _user_state_key(user_id)
+        if await state_store.get_cooldown_remaining("connect_cd", state_key) > 0:
             await message.answer(t("connect_cooldown", lang))
             return False
-        _personal_connect_timestamps[connect_key] = now_mono
+        await state_store.set_cooldown(
+            "connect_cd", state_key, _PERSONAL_CONNECT_COOLDOWN_SECONDS
+        )
 
         await message.answer(t("checking_session", lang))
         cancel_markup = (
@@ -513,9 +508,17 @@ def create_bot_router(
         except UserSessionError:
             await message.answer(t("session_save_failed", lang))
             return False
-        _clear_awaiting_cookie(user_id)
-        invalidate_user_snapshots(settings.database_url, user_id)
-        set_cached_snapshot(settings.database_url, user_id, cookie_value, snapshot)
+        await _clear_awaiting_cookie(user_id)
+        await ainvalidate_user_snapshots(
+            settings.database_url, user_id, redis_client=redis_client
+        )
+        await aset_cached_snapshot(
+            settings.database_url,
+            user_id,
+            cookie_value,
+            snapshot,
+            redis_client=redis_client,
+        )
 
         title = (
             t("session_updated_title", lang)
@@ -613,11 +616,15 @@ def create_bot_router(
 
     async def _fetch_user_snapshot(user_id: int, cookie: str, *, refresh: bool = False) -> LMSSnapshot:
         if not refresh:
-            cached = get_cached_snapshot(settings.database_url, user_id, cookie)
+            cached = await aget_cached_snapshot(
+                settings.database_url, user_id, cookie, redis_client=redis_client
+            )
             if cached is not None:
                 return cached
         snapshot = await _fetch_snapshot(cookie)
-        set_cached_snapshot(settings.database_url, user_id, cookie, snapshot)
+        await aset_cached_snapshot(
+            settings.database_url, user_id, cookie, snapshot, redis_client=redis_client
+        )
         return snapshot
 
     async def _personal_snapshot(
@@ -671,7 +678,7 @@ def create_bot_router(
             if snapshot is None:
                 await respond(t("moodle_not_connected", lang), build_connect_menu(lang))
             else:
-                _clear_awaiting_cookie(message.from_user.id)
+                await _clear_awaiting_cookie(message.from_user.id)
             return True, snapshot
         return True, None
 
@@ -753,7 +760,7 @@ def create_bot_router(
     @router.message(F.text.in_(menu_variants("help")))
     async def cmd_help(message: Message, *, inline: bool = False) -> None:
         if message.from_user is not None:
-            _clear_awaiting_cookie(message.from_user.id)
+            await _clear_awaiting_cookie(message.from_user.id)
         if message.text and message.text.split(maxsplit=1)[0] in ("/start", "/menu"):
             respond = _edit_menu_screen if inline else Message.answer
             if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
@@ -829,7 +836,7 @@ def create_bot_router(
     ) -> None:
         """Verify a user's private Moodle session and return only their profile and courses."""
         if message.from_user is not None:
-            _clear_awaiting_cookie(message.from_user.id)
+            await _clear_awaiting_cookie(message.from_user.id)
         if message.chat.type != "private":
             await _respond_menu(
                 message,
@@ -917,7 +924,7 @@ def create_bot_router(
                 lang="ru", inline=inline,
             )
             return
-        _clear_awaiting_cookie(message.from_user.id)
+        await _clear_awaiting_cookie(message.from_user.id)
         prefs = await _get_prefs(message.from_user.id)
         if message.chat.id == settings.telegram_chat_id:
             await _respond_menu(
@@ -933,13 +940,15 @@ def create_bot_router(
         if message.chat.type != "private" or message.from_user is None:
             await message.answer("Отключить личный аккаунт можно только в личном чате с ботом.")
             return
-        _clear_awaiting_cookie(message.from_user.id)
+        await _clear_awaiting_cookie(message.from_user.id)
         prefs = await _get_prefs(message.from_user.id)
         lang = prefs.language
         removed = await delete_user_account(session_factory, message.from_user.id)
-        invalidate_user_snapshots(settings.database_url, message.from_user.id)
-        _personal_check_timestamps.pop((settings.database_url, message.from_user.id), None)
-        _personal_connect_timestamps.pop((settings.database_url, message.from_user.id), None)
+        await ainvalidate_user_snapshots(
+            settings.database_url, message.from_user.id, redis_client=redis_client
+        )
+        await state_store.delete("check_cd", _user_state_key(message.from_user.id))
+        await state_store.delete("connect_cd", _user_state_key(message.from_user.id))
         await message.answer(
             t("disconnected_ok", lang) if removed else t("disconnected_none", lang),
             reply_markup=build_connect_menu(lang),
@@ -951,12 +960,13 @@ def create_bot_router(
             return
         prefs = await _get_prefs(message.from_user.id)
         lang = prefs.language
-        feedback_key = (settings.database_url, message.from_user.id)
-        if _pending_feedback.pop(feedback_key, None):
+        state_key = _user_state_key(message.from_user.id)
+        if await state_store.get_json("pending_feedback", state_key) is not None:
+            await state_store.delete("pending_feedback", state_key)
             await message.answer(t("feedback_cancelled", lang), reply_markup=build_main_menu(lang))
             return
-        if _is_awaiting_cookie(message.from_user.id):
-            _clear_awaiting_cookie(message.from_user.id)
+        if await _is_awaiting_cookie(message.from_user.id):
+            await _clear_awaiting_cookie(message.from_user.id)
             connected = await user_account_exists(session_factory, message.from_user.id)
             await message.answer(
                 t("refresh_cancelled", lang),
@@ -971,7 +981,7 @@ def create_bot_router(
         if message.chat.type != "private" and not await _is_authorized_message(message):
             return
         if message.from_user is not None:
-            _clear_awaiting_cookie(message.from_user.id)
+            await _clear_awaiting_cookie(message.from_user.id)
         is_owner = _is_owner_actor(
             message.chat.id, message.from_user.id if message.from_user else None
         )
@@ -1329,11 +1339,13 @@ def create_bot_router(
                     pass
                 return
             if arg == "disc_ok":
-                _clear_awaiting_cookie(user_id)
+                await _clear_awaiting_cookie(user_id)
                 removed = await delete_user_account(session_factory, user_id)
-                invalidate_user_snapshots(settings.database_url, user_id)
-                _personal_check_timestamps.pop((settings.database_url, user_id), None)
-                _personal_connect_timestamps.pop((settings.database_url, user_id), None)
+                await ainvalidate_user_snapshots(
+                    settings.database_url, user_id, redis_client=redis_client
+                )
+                await state_store.delete("check_cd", _user_state_key(user_id))
+                await state_store.delete("connect_cd", _user_state_key(user_id))
                 text, markup = await _render_view("conn", prefs_now)
                 try:
                     await msg.edit_text(text, reply_markup=markup)
@@ -1403,7 +1415,7 @@ def create_bot_router(
                 transient_error = True
 
             if snapshot is not None:
-                _clear_awaiting_cookie(user_id)
+                await _clear_awaiting_cookie(user_id)
                 await update_user_profile(
                     session_factory,
                     user_id,
@@ -1422,7 +1434,7 @@ def create_bot_router(
                 )
                 return
 
-        _set_awaiting_cookie(user_id)
+        await _set_awaiting_cookie(user_id)
         has_device = await has_paired_device(session_factory, user_id)
         device_api_enabled = bool(settings.moodle_device_api_url)
         moodle_url = f"{settings.moodle_base_url.rstrip('/')}/my/"
@@ -1494,7 +1506,7 @@ def create_bot_router(
             except TelegramBadRequest:
                 pass
             return
-        _clear_awaiting_cookie(user_id)
+        await _clear_awaiting_cookie(user_id)
         prefs = await _get_prefs(user_id)
         try:
             await callback.answer()
@@ -1511,7 +1523,7 @@ def create_bot_router(
             except TelegramBadRequest:
                 pass
             return
-        _clear_awaiting_cookie(callback.from_user.id)
+        await _clear_awaiting_cookie(callback.from_user.id)
         prefs = await _get_prefs(callback.from_user.id)
         lang = prefs.language
         try:
@@ -1538,9 +1550,9 @@ def create_bot_router(
         respond = partial(_respond_menu, message, lang=lang, inline=inline)
         menu = None if inline else build_main_menu(lang)
         if not is_owner_chat and message.chat.type == "private" and message.from_user is not None:
-            check_key = (settings.database_url, message.from_user.id)
-            last_check = _personal_check_timestamps.get(check_key)
-            if last_check is not None and (monotonic() - last_check) < _PERSONAL_CHECK_COOLDOWN_SECONDS:
+            if await state_store.get_cooldown_remaining(
+                "check_cd", _user_state_key(message.from_user.id)
+            ) > 0:
                 await respond(
                     t("check_cooldown", lang),
                     reply_markup=menu,
@@ -1551,7 +1563,11 @@ def create_bot_router(
             if snapshot is None:
                 return
             if message.from_user is not None:
-                _personal_check_timestamps[(settings.database_url, message.from_user.id)] = monotonic()
+                await state_store.set_cooldown(
+                    "check_cd",
+                    _user_state_key(message.from_user.id),
+                    _PERSONAL_CHECK_COOLDOWN_SECONDS,
+                )
                 await update_user_profile(
                     session_factory,
                     message.from_user.id,
@@ -2189,16 +2205,21 @@ def create_bot_router(
         if not isinstance(msg, Message) or msg.chat.type != "private":
             await callback.answer()
             return
-        key = (settings.database_url, callback.from_user.id)
+        state_key = _user_state_key(callback.from_user.id)
         action = (callback.data or "").split(":")
         if len(action) == 3 and action[1] == "type" and action[2] in {"suggestion", "complaint", "other"}:
-            _pending_feedback[key] = (action[2], monotonic() + 900, msg.message_id)
+            await state_store.set_json(
+                "pending_feedback",
+                state_key,
+                {"category": action[2], "prompt_message_id": msg.message_id},
+                900,
+            )
             prefs = await _get_prefs(callback.from_user.id)
             await msg.edit_text(t("feedback_enter_text", prefs.language))
             await callback.answer()
             return
         if len(action) == 2 and action[1] == "cancel":
-            _pending_feedback.pop(key, None)
+            await state_store.delete("pending_feedback", state_key)
             prefs = await _get_prefs(callback.from_user.id)
             await msg.edit_text(
                 t("feedback_cancelled", prefs.language),
@@ -2279,23 +2300,19 @@ def create_bot_router(
         )
         lang = prefs.language
         if message.chat.type == "private" and message.from_user is not None:
-            feedback_key = (settings.database_url, message.from_user.id)
-            pending = _pending_feedback.get(feedback_key)
-            if pending is not None:
-                category, expires_at, prompt_message_id = pending
-                if expires_at <= monotonic():
-                    _pending_feedback.pop(feedback_key, None)
-                    await message.answer(t("feedback_expired", lang), reply_markup=build_main_menu(lang))
-                    return
+            state_key = _user_state_key(message.from_user.id)
+            pending = await state_store.get_json("pending_feedback", state_key)
+            if isinstance(pending, dict):
+                category = str(pending.get("category") or "other")
+                prompt_message_id = pending.get("prompt_message_id")
                 body = (message.text or "").strip()
                 if not body or len(body) > 4000:
                     await message.answer(t("feedback_invalid_length", lang))
                     return
-                submitted_at = monotonic()
-                recent = [stamp for stamp in _feedback_submission_times.get(feedback_key, []) if submitted_at - stamp < 3600]
-                if len(recent) >= 3:
-                    _feedback_submission_times[feedback_key] = recent
-                    _pending_feedback.pop(feedback_key, None)
+                if not await state_store.allow_sliding_window(
+                    "feedback_rate", state_key, limit=3, window_seconds=3600
+                ):
+                    await state_store.delete("pending_feedback", state_key)
                     await message.answer(t("feedback_rate_limited", lang), reply_markup=build_main_menu(lang))
                     return
                 async with session_factory() as session:
@@ -2308,22 +2325,20 @@ def create_bot_router(
                         status="new",
                     ))
                     await session.commit()
-                recent.append(submitted_at)
-                _feedback_submission_times[feedback_key] = recent
-                _pending_feedback.pop(feedback_key, None)
+                await state_store.delete("pending_feedback", state_key)
                 try:
                     await message.delete()
                 except TelegramAPIError:
                     pass
                 if prompt_message_id is not None and message.bot is not None:
                     try:
-                        await message.bot.delete_message(message.chat.id, prompt_message_id)
+                        await message.bot.delete_message(message.chat.id, int(prompt_message_id))
                     except TelegramAPIError:
                         pass
                 await message.answer(t("feedback_received", lang), reply_markup=build_main_menu(lang))
                 return
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:
-            if message.from_user is not None and _is_awaiting_cookie(message.from_user.id):
+            if message.from_user is not None and await _is_awaiting_cookie(message.from_user.id):
                 await _handle_awaited_cookie_message(message)
                 return
             connected = bool(

@@ -54,6 +54,7 @@ class Settings(BaseSettings):
 
     # Storage & Network
     database_url: str = "sqlite+aiosqlite:///data/lms_notifier.db"
+    redis_url: str | None = None
     service_log_dir: str = "data/logs"
     log_level: str = "INFO"
     request_timeout_seconds: float = Field(default=25.0, ge=1.0)
@@ -166,6 +167,17 @@ class Settings(BaseSettings):
         except (ValueError, UnicodeEncodeError) as exc:
             raise ValueError("MOODLE_COOKIE_ENCRYPTION_KEY must be a valid Fernet key") from exc
         return value
+
+    @field_validator("redis_url", mode="before")
+    @classmethod
+    def validate_redis_url(cls, value: str | None) -> str | None:
+        if not value or not str(value).strip():
+            return None
+        url = str(value).strip()
+        parts = urlsplit(url)
+        if parts.scheme not in ("redis", "rediss") or not parts.hostname:
+            raise ValueError("REDIS_URL must be a valid redis:// or rediss:// URL")
+        return url
 
     @field_validator("moodle_username", "moodle_sso_profile_dir", mode="before")
     @classmethod

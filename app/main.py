@@ -12,6 +12,7 @@ from time import monotonic
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.fsm.storage.redis import RedisStorage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.handlers import (
@@ -24,6 +25,7 @@ from app.core.config import Settings
 from app.core.database import create_engine_and_session_factory, init_db
 from app.core.keep_alive import keep_alive_all_student_sessions
 from app.core.logging import setup_logging
+from app.core.redis_store import create_redis_client
 from app.lms.client import AutoMoodleClient
 from app.notifications.service import SyncService
 
@@ -107,7 +109,8 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
 
     engine, session_factory = create_engine_and_session_factory(settings.database_url)
     await init_db(engine)
-    logger.info("Moodle bot initialized")
+    redis_client = create_redis_client(settings.redis_url)
+    logger.info("Moodle bot initialized (redis=%s)", "enabled" if redis_client else "disabled")
 
     lms_client = AutoMoodleClient(settings)
 
@@ -130,8 +133,8 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
             personal = await sync_personal_accounts(settings, session_factory, bot)
             return 0 if report.ok and personal["failed"] == 0 else 1
 
-        dp = Dispatcher()
-        dp.include_router(create_bot_router(settings, session_factory, sync_service))
+        dp = Dispatcher(storage=RedisStorage(redis=redis_client)) if redis_client is not None else Dispatcher()
+        dp.include_router(create_bot_router(settings, session_factory, sync_service, redis_client=redis_client))
         await bot.set_my_commands(BOT_COMMANDS)
         await sync_university_map_menu_button(bot, None, settings, "ru")
 
@@ -172,6 +175,8 @@ async def async_main(once: bool = False, drop_webhook: bool = False) -> int:
     finally:
         await lms_client.close()
         await bot.session.close()
+        if redis_client is not None:
+            await redis_client.aclose()
         await engine.dispose()
 
     return 0

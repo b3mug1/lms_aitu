@@ -29,6 +29,7 @@ from app.core.i18n import t
 from app.core.keep_alive import build_session_expired_prompt
 from app.core.logging import attach_file_log_handler, read_service_logs
 from app.core.moodle_devices import device_digest
+from app.core.redis_store import StateStore, create_redis_client
 from app.core.user_preferences import (
     default_preferences,
     load_preferences_map,
@@ -301,6 +302,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         level=settings.log_level,
     )
     engine, factory = create_engine_and_session_factory(settings.database_url)
+    redis_client = create_redis_client(settings.redis_url)
+    rate_store = StateStore(redis_client)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -309,18 +312,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.info("Moodle device API initialized")
             yield
         finally:
+            if redis_client is not None:
+                await redis_client.aclose()
             await engine.dispose()
 
     api = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     api.add_middleware(_RequestBodyLimit)
-    ip_limiter = _SlidingWindowLimiter(_RATE_LIMIT_MAX_REQUESTS, _RATE_LIMIT_WINDOW_SECONDS)
-    token_limiter = _SlidingWindowLimiter(_RATE_LIMIT_MAX_TOKEN_REQUESTS, _RATE_LIMIT_WINDOW_SECONDS)
     verify_semaphore = asyncio.Semaphore(10)
 
     @api.middleware("http")
     async def security_and_limits_middleware(request: Request, call_next):
         client_ip = request.client.host if request.client else "unknown"
-        if not ip_limiter.allow(client_ip):
+        if not await rate_store.allow_sliding_window(
+            "api_ip",
+            client_ip,
+            limit=_RATE_LIMIT_MAX_REQUESTS,
+            window_seconds=_RATE_LIMIT_WINDOW_SECONDS,
+        ):
             resp: Response = JSONResponse({"detail": "Too many requests"}, status_code=429)
         else:
             raw_len = request.headers.get("content-length")
@@ -748,7 +756,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not match:
             raise HTTPException(401, "Invalid device authorization")
         digest = device_digest(match.group(1))
-        if not token_limiter.allow(digest):
+        if not await rate_store.allow_sliding_window(
+            "api_token",
+            digest,
+            limit=_RATE_LIMIT_MAX_TOKEN_REQUESTS,
+            window_seconds=_RATE_LIMIT_WINDOW_SECONDS,
+        ):
             raise HTTPException(429, "Too many requests")
         key = MoodleDeviceModel.pairing_hash if pairing else MoodleDeviceModel.device_hash
         async with factory() as session:
