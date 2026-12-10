@@ -187,7 +187,7 @@ _MENU_PROGRESS_TIMEOUT_SECONDS = 4.0
 _personal_check_timestamps: dict[tuple[str, int], float] = {}
 _personal_connect_timestamps: dict[tuple[str, int], float] = {}
 _awaiting_session_refresh: dict[tuple[str, int], float] = {}
-_pending_feedback: dict[tuple[str, int], tuple[str, float]] = {}
+_pending_feedback: dict[tuple[str, int], tuple[str, float, int | None]] = {}
 _feedback_submission_times: dict[tuple[str, int], list[float]] = {}
 
 
@@ -2192,7 +2192,7 @@ def create_bot_router(
         key = (settings.database_url, callback.from_user.id)
         action = (callback.data or "").split(":")
         if len(action) == 3 and action[1] == "type" and action[2] in {"suggestion", "complaint", "other"}:
-            _pending_feedback[key] = (action[2], monotonic() + 900)
+            _pending_feedback[key] = (action[2], monotonic() + 900, msg.message_id)
             prefs = await _get_prefs(callback.from_user.id)
             await msg.edit_text(t("feedback_enter_text", prefs.language))
             await callback.answer()
@@ -2282,7 +2282,7 @@ def create_bot_router(
             feedback_key = (settings.database_url, message.from_user.id)
             pending = _pending_feedback.get(feedback_key)
             if pending is not None:
-                category, expires_at = pending
+                category, expires_at, prompt_message_id = pending
                 if expires_at <= monotonic():
                     _pending_feedback.pop(feedback_key, None)
                     await message.answer(t("feedback_expired", lang), reply_markup=build_main_menu(lang))
@@ -2311,6 +2311,15 @@ def create_bot_router(
                 recent.append(submitted_at)
                 _feedback_submission_times[feedback_key] = recent
                 _pending_feedback.pop(feedback_key, None)
+                try:
+                    await message.delete()
+                except TelegramAPIError:
+                    pass
+                if prompt_message_id is not None and message.bot is not None:
+                    try:
+                        await message.bot.delete_message(message.chat.id, prompt_message_id)
+                    except TelegramAPIError:
+                        pass
                 await message.answer(t("feedback_received", lang), reply_markup=build_main_menu(lang))
                 return
         if message.chat.type == "private" and message.chat.id != settings.telegram_chat_id:

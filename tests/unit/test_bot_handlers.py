@@ -358,6 +358,7 @@ async def test_feedback_flow_saves_submission_for_admin_dashboard(sample_setting
         assert request.message == "Не приходят уведомления о дедлайне"
         assert request.status == "new"
     assert "Заявка отправлена" in tg_session.sent_texts[-1][1]
+    assert 3 in tg_session.deleted_message_ids
     await bot.session.close()
 
 
