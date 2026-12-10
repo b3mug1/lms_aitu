@@ -125,9 +125,33 @@ function Dashboard() {
     });
     await load();
   }
+  async function revokeUser(user) {
+    const label = user.fullname || `Telegram ${user.telegram_user_id}`;
+    if (!window.confirm(`Отозвать доступ к боту для «${label}» (${user.telegram_user_id})?`)) return;
+    setFeedback("Отзываю доступ…");
+    try {
+      await api(`/admin/api/users/${user.telegram_user_id}/revoke`, token, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fullname: user.fullname || null }),
+      });
+      await load();
+      setFeedback(`Доступ отозван: ${label}`);
+    } catch (err) { setFeedback(err.message); }
+  }
+  async function restoreUser(user) {
+    const label = user.fullname || `Telegram ${user.telegram_user_id}`;
+    setFeedback("Восстанавливаю доступ…");
+    try {
+      await api(`/admin/api/users/${user.telegram_user_id}/restore`, token, { method: "POST" });
+      await load();
+      setFeedback(`Доступ восстановлен: ${label}`);
+    } catch (err) { setFeedback(err.message); }
+  }
   const users = data?.users.users || [];
   const shownUsers = users.filter((user) => `${user.fullname || ""} ${user.group || ""} ${user.telegram_user_id}`.toLowerCase().includes(filter.toLowerCase()));
-  const expired = users.filter((user) => user.session_expired).length;
+  const expired = users.filter((user) => user.session_expired && !user.access_revoked).length;
+  const revokedCount = users.filter((user) => user.access_revoked).length;
   const withDevice = users.filter((user) => user.has_device).length;
   const active = data?.metrics.active_users || 0;
   const logs = data?.logs.entries || [];
@@ -142,7 +166,7 @@ function Dashboard() {
     <section className="hero"><div><span className="eyebrow">ПАНЕЛЬ АДМИНИСТРАТОРА</span><h1>Состояние системы<span>.</span></h1><p>Подключения студентов, активность и журнал сервисов.</p></div><div className="hero-clock"><span>ПОСЛЕДНЕЕ ОБНОВЛЕНИЕ</span><strong>{fmtTime(data.metrics.updated_at)}</strong></div></section>
     <section className="metric-grid">
       <article className="metric-card"><span>АКТИВНЫЕ · 5 МИН</span><strong>{active}</strong><i className="metric-line cyan" /></article>
-      <article className="metric-card"><span>АККАУНТЫ MOODLE</span><strong>{users.length}</strong><small>{expired} сессий истекло</small></article>
+      <article className="metric-card"><span>АККАУНТЫ MOODLE</span><strong>{users.length}</strong><small>{expired} сессий истекло{revokedCount ? ` · ${revokedCount} отозвано` : ""}</small></article>
       <article className="metric-card"><span>СИНХРОНИЗАЦИЯ</span><strong className={data.logs.sync.consecutive_errors ? "text-red" : "text-green"}>{data.logs.sync.consecutive_errors ? "СБОЙ" : "ШТАТНО"}</strong><small>{data.logs.sync.active_mode || "режим не задан"}</small></article>
       <article className="metric-card"><span>ПОСЛЕДНИЙ УСПЕХ</span><strong className="metric-time">{fmtTime(data.logs.sync.last_success_at)}</strong><small>опрос Moodle</small></article>
     </section>
@@ -155,7 +179,7 @@ function Dashboard() {
     </section>
     <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">АККАУНТЫ · {users.length}</span><h2>Студенты</h2></div><div className="user-actions"><input className="search" placeholder="Поиск по имени, группе, Telegram ID" value={filter} onChange={(event) => setFilter(event.target.value)} />{expired > 0 && <button className="button button-primary" onClick={() => remind()}>Напомнить всем · {expired}</button>}</div></div>
       {feedback && <div className="feedback">{feedback}</div>}
-      <div className="table-wrap"><table><thead><tr><th>СТУДЕНТ</th><th>TELEGRAM</th><th>MOODLE</th><th>УСТРОЙСТВО</th><th>СЕССИЯ</th><th>АКТИВНОСТЬ</th><th /></tr></thead><tbody>{shownUsers.map((user) => <tr key={user.telegram_user_id}><td><strong>{user.fullname || "Студент"}</strong><small>{user.group || "Группа не указана"}</small></td><td className="mono">{user.telegram_user_id}</td><td className="mono">{user.moodle_user_id || "—"}</td><td><span className={`tag ${user.has_device ? "tag-green" : ""}`}>{user.has_device ? "РАСШИРЕНИЕ" : "РУЧНОЕ"}</span></td><td><span className={`tag ${user.session_expired ? "tag-red" : "tag-green"}`}>{user.session_expired ? "ИСТЕКЛА" : "АКТИВНА"}</span></td><td>{fmtDate(user.last_activity_at)}</td><td>{user.session_expired && <button className="button button-quiet" onClick={() => remind(user.telegram_user_id)}>Напомнить</button>}</td></tr>)}</tbody></table>{shownUsers.length === 0 && <div className="empty">Подключённых аккаунтов пока нет.</div>}</div>
+      <div className="table-wrap"><table><thead><tr><th>СТУДЕНТ</th><th>TELEGRAM</th><th>MOODLE</th><th>УСТРОЙСТВО</th><th>СЕССИЯ</th><th>ДОСТУП</th><th>АКТИВНОСТЬ</th><th /></tr></thead><tbody>{shownUsers.map((user) => <tr key={user.telegram_user_id}><td><strong>{user.fullname || "Студент"}</strong><small>{user.group || "Группа не указана"}</small></td><td className="mono">{user.telegram_user_id}</td><td className="mono">{user.moodle_user_id || "—"}</td><td><span className={`tag ${user.has_device ? "tag-green" : ""}`}>{user.has_device ? "РАСШИРЕНИЕ" : "РУЧНОЕ"}</span></td><td><span className={`tag ${user.session_expired ? "tag-red" : "tag-green"}`}>{user.session_expired ? "ИСТЕКЛА" : "АКТИВНА"}</span></td><td><span className={`tag ${user.access_revoked ? "tag-red" : "tag-green"}`}>{user.access_revoked ? "ОТОЗВАН" : "АКТИВЕН"}</span></td><td>{fmtDate(user.last_activity_at)}</td><td><div className="row-actions">{user.session_expired && !user.access_revoked && <button className="button button-quiet" onClick={() => remind(user.telegram_user_id)}>Напомнить</button>}{user.access_revoked ? <button className="button button-quiet" onClick={() => restoreUser(user)}>Вернуть доступ</button> : <button className="button button-danger" onClick={() => revokeUser(user)}>Отозвать доступ</button>}</div></td></tr>)}</tbody></table>{shownUsers.length === 0 && <div className="empty">Подключённых аккаунтов пока нет.</div>}</div>
     </section>
     <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">ОБРАТНАЯ СВЯЗЬ · {requests.length}</span><h2>Заявки студентов</h2></div><select value={requestStatus} onChange={(event) => setRequestStatus(event.target.value)}><option value="new">Новые</option><option value="in_progress">В работе</option><option value="resolved">Решённые</option><option value="all">Все</option></select></div>
       <div className="feedback-list">{requests.map((item) => <article className="request-card" key={item.id}><div className="request-meta"><span className={`tag tag-${item.category}`}>{item.category === "suggestion" ? "ПРЕДЛОЖЕНИЕ" : item.category === "complaint" ? "ЖАЛОБА" : "ДРУГОЕ"}</span><strong>{item.fullname || item.username || `Telegram ${item.telegram_user_id}`}</strong><span className="mono">{item.telegram_user_id}</span><time>{fmtDate(item.created_at)}</time></div><p className="request-message">{item.message}</p><div className="request-actions"><span className="tag">{item.status === "new" ? "НОВАЯ" : item.status === "in_progress" ? "В РАБОТЕ" : "РЕШЕНА"}</span>{item.status !== "resolved" && <button className="button button-quiet" onClick={() => updateRequest(item.id, item.status === "new" ? "in_progress" : "resolved")}>{item.status === "new" ? "Взять в работу" : "Отметить решённой"}</button>}</div></article>)}{requests.length === 0 && <div className="empty">Заявок в этой категории пока нет.</div>}</div>

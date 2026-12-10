@@ -119,6 +119,16 @@ _STRINGS: dict[str, dict[Language, str]] = {
         "ru": "Пожалуйста, откройте бота в личном чате.",
         "en": "Please open the bot in a private chat.",
     },
+    "access_revoked": {
+        "kk": "<b>Қолжетімділік шектелген</b>\n\nӘкімші бұл ботқа қолжетімділікті кері қайтарды.",
+        "ru": "<b>Доступ к боту отозван</b>\n\nАдминистратор ограничил ваш доступ к боту.",
+        "en": "<b>Access revoked</b>\n\nAn administrator has revoked your access to this bot.",
+    },
+    "access_revoked_short": {
+        "kk": "Ботқа қолжетімділік кері қайтарылды.",
+        "ru": "Доступ к боту отозван администратором.",
+        "en": "Access to the bot has been revoked.",
+    },
     "personal_not_configured": {
         "kk": "<b>Функция бапталмаған</b>\n\nЖеке Moodle аккаунттарын қосу әкімші тарапынан әлі іске қосылмаған.",
         "ru": "<b>Функция не настроена</b>\n\nПодключение личных учётных записей Moodle в настоящее время не активировано администратором.",

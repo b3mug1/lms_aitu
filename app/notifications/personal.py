@@ -37,7 +37,7 @@ from app.notifications.formatter import (
     format_new_assignment,
     split_telegram_message,
 )
-from app.storage.models import MoodleUserAccountModel, PersonalSyncStateModel
+from app.storage.models import MoodleUserAccountModel, PersonalSyncStateModel, RevokedBotUserModel
 
 logger = logging.getLogger(__name__)
 
@@ -391,7 +391,12 @@ async def sync_personal_accounts(
                         PersonalSyncStateModel,
                         PersonalSyncStateModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
                     )
-                    .where(MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id)
+                    .where(
+                        MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id,
+                        ~MoodleUserAccountModel.telegram_user_id.in_(
+                            select(RevokedBotUserModel.telegram_user_id)
+                        ),
+                    )
                     .order_by(PersonalSyncStateModel.last_checked_at.asc().nullsfirst())
                 )
             ).scalars().all()

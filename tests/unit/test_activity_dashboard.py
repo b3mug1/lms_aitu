@@ -385,3 +385,88 @@ async def test_dashboard_feedback_requires_admin_and_updates_request_status(
             assert (await client.get("/admin/api/feedback?status=new", headers=headers)).json()["requests"] == []
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_revoke_and_restore_user_access(tmp_path, sample_settings):
+    from app.core.moodle_devices import device_digest
+    from app.storage.models import MoodleDeviceModel
+
+    settings = sample_settings.model_copy(
+        update={
+            "database_url": f"sqlite+aiosqlite:///{(tmp_path / 'dashboard_revoke.db').as_posix()}",
+            "moodle_device_api_url": "https://bot.example.edu",
+            "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+            "dashboard_token": SecretStr("private-test-dashboard-token"),
+        }
+    )
+    api = device_api.create_app(settings)
+    engine, factory = create_engine_and_session_factory(settings.database_url)
+    device_token = "A" * 43
+    try:
+        async with api.router.lifespan_context(api), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api), base_url="https://bot.example.edu"
+        ) as client:
+            async with factory.begin() as session:
+                session.add(
+                    MoodleUserAccountModel(
+                        telegram_user_id=777,
+                        encrypted_cookie="enc",
+                        user_fullname="Эльдос Джаныбек",
+                        user_group="SE-2401",
+                        expired_notified=True,
+                    )
+                )
+                session.add(
+                    MoodleDeviceModel(
+                        telegram_user_id=777,
+                        device_hash=device_digest(device_token),
+                        moodle_user_id=901,
+                    )
+                )
+
+            assert (await client.post("/admin/api/users/777/revoke")).status_code == 401
+            headers = {"Authorization": "Bearer private-test-dashboard-token"}
+
+            owner_resp = await client.post(
+                f"/admin/api/users/{settings.telegram_chat_id}/revoke",
+                headers=headers,
+            )
+            assert owner_resp.status_code == 400
+
+            revoke_resp = await client.post(
+                "/admin/api/users/777/revoke",
+                headers=headers,
+                json={"reason": "manual revoke"},
+            )
+            assert revoke_resp.status_code == 200
+            assert revoke_resp.json()["access_revoked"] is True
+
+            users_resp = await client.get("/admin/api/users", headers=headers)
+            assert users_resp.status_code == 200
+            user_row = users_resp.json()["users"][0]
+            assert user_row["telegram_user_id"] == 777
+            assert user_row["fullname"] == "Эльдос Джаныбек"
+            assert user_row["access_revoked"] is True
+
+            # Revoked user is excluded from expired reminders and blocked on device API
+            remind_resp = await client.post("/admin/api/notify-expired", headers=headers, json={})
+            assert remind_resp.status_code == 200
+            assert remind_resp.json() == {"targeted": 0, "sent": 0, "failed": 0}
+
+            device_resp = await client.post(
+                "/v1/session",
+                headers={"Authorization": f"Bearer {device_token}"},
+                json={"cookie": "MoodleSession=abc1234567890"},
+            )
+            assert device_resp.status_code == 403
+
+            restore_resp = await client.post("/admin/api/users/777/restore", headers=headers)
+            assert restore_resp.status_code == 200
+            assert restore_resp.json()["access_revoked"] is False
+            assert restore_resp.json()["restored"] is True
+
+            users_after = await client.get("/admin/api/users", headers=headers)
+            assert users_after.json()["users"][0]["access_revoked"] is False
+    finally:
+        await engine.dispose()

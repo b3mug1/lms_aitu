@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from html import escape
 from time import monotonic
+from typing import Any
 
-from aiogram import Bot, F, Router
+from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
@@ -63,6 +65,7 @@ from app.core.user_sessions import (
     UserSessionError,
     delete_user_account,
     get_user_account,
+    is_user_access_revoked,
     is_valid_cookie_format,
     load_user_cookie,
     save_user_cookie,
@@ -327,6 +330,33 @@ def create_bot_router(
     activity_middleware = ActivityTrackingMiddleware(session_factory)
     router.message.outer_middleware(activity_middleware)
     router.callback_query.outer_middleware(activity_middleware)
+
+    class RevokedAccessMiddleware(BaseMiddleware):
+        async def __call__(
+            self,
+            handler: Callable[[Any, dict[str, Any]], Awaitable[Any]],
+            event: Any,
+            data: dict[str, Any],
+        ) -> Any:
+            from_user = getattr(event, "from_user", None)
+            if from_user is not None and from_user.id != settings.telegram_chat_id:
+                if await is_user_access_revoked(session_factory, from_user.id):
+                    _pending_feedback.pop((settings.database_url, from_user.id), None)
+                    _awaiting_session_refresh.pop((settings.database_url, from_user.id), None)
+                    prefs = await load_user_preferences(settings, session_factory, from_user.id)
+                    if isinstance(event, CallbackQuery):
+                        await event.answer(
+                            t("access_revoked_short", prefs.language),
+                            show_alert=True,
+                        )
+                    elif isinstance(event, Message) and event.chat.type == "private":
+                        await event.answer(t("access_revoked", prefs.language))
+                    return None
+            return await handler(event, data)
+
+    revoked_middleware = RevokedAccessMiddleware()
+    router.message.outer_middleware(revoked_middleware)
+    router.callback_query.outer_middleware(revoked_middleware)
 
     def _prune_awaiting_cookies(now_mono: float) -> None:
         expired = [k for k, deadline in _awaiting_session_refresh.items() if deadline <= now_mono]

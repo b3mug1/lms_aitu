@@ -8,7 +8,12 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
 
 from app.core.config import Settings
-from app.storage.models import MoodleDeviceModel, MoodleUserAccountModel, PersonalSyncStateModel
+from app.storage.models import (
+    MoodleDeviceModel,
+    MoodleUserAccountModel,
+    PersonalSyncStateModel,
+    RevokedBotUserModel,
+)
 
 
 class UserSessionError(Exception):
@@ -170,3 +175,47 @@ async def user_account_exists(
 ) -> bool:
     async with session_factory() as session:
         return await session.get(MoodleUserAccountModel, telegram_user_id) is not None
+
+
+async def is_user_access_revoked(
+    session_factory: async_sessionmaker[AsyncSession], telegram_user_id: int
+) -> bool:
+    async with session_factory() as session:
+        return await session.get(RevokedBotUserModel, telegram_user_id) is not None
+
+
+async def revoke_user_access(
+    session_factory: async_sessionmaker[AsyncSession],
+    telegram_user_id: int,
+    *,
+    fullname: str | None = None,
+    reason: str | None = None,
+) -> None:
+    async with session_factory() as session:
+        existing = await session.get(RevokedBotUserModel, telegram_user_id)
+        if existing is None:
+            session.add(
+                RevokedBotUserModel(
+                    telegram_user_id=telegram_user_id,
+                    fullname=fullname,
+                    reason=reason,
+                )
+            )
+        else:
+            if fullname:
+                existing.fullname = fullname
+            if reason is not None:
+                existing.reason = reason
+        await session.commit()
+
+
+async def restore_user_access(
+    session_factory: async_sessionmaker[AsyncSession], telegram_user_id: int
+) -> bool:
+    async with session_factory() as session:
+        existing = await session.get(RevokedBotUserModel, telegram_user_id)
+        if existing is None:
+            return False
+        await session.delete(existing)
+        await session.commit()
+        return True

@@ -359,3 +359,42 @@ async def test_feedback_flow_saves_submission_for_admin_dashboard(sample_setting
         assert request.status == "new"
     assert "Заявка отправлена" in tg_session.sent_texts[-1][1]
     await bot.session.close()
+
+
+@pytest.mark.asyncio
+async def test_revoked_user_is_blocked_from_commands_and_callbacks_until_restored(
+    sample_settings, db_session_factory
+):
+    from app.core.user_sessions import restore_user_access, revoke_user_access
+
+    tg_session = RecordingTelegramSession()
+    bot = Bot(
+        token=sample_settings.telegram_bot_token.get_secret_value(),
+        session=tg_session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    sync_service = SyncService(
+        sample_settings,
+        StaticLMS(LMSSnapshot(fetched_at=datetime.now(timezone.utc), mode="cookie")),
+        db_session_factory,
+        TelegramNotifier(bot, sample_settings.telegram_chat_id),
+    )
+    dispatcher = Dispatcher()
+    dispatcher.include_router(create_bot_router(sample_settings, db_session_factory, sync_service))
+
+    user_id = 91234
+    await revoke_user_access(db_session_factory, user_id, fullname="Эльдос Джаныбек")
+
+    await dispatcher.feed_update(bot, _make_text_update(1, user_id, "/start"))
+    assert len(tg_session.sent_texts) == 1
+    assert "Доступ к боту отозван" in tg_session.sent_texts[0][1]
+
+    await dispatcher.feed_update(bot, _make_callback_update(2, user_id, "menu:settings"))
+    assert len(tg_session.edited_texts) == 0
+
+    await restore_user_access(db_session_factory, user_id)
+    tg_session.sent_texts.clear()
+    await dispatcher.feed_update(bot, _make_text_update(3, user_id, "/start"))
+    assert len(tg_session.sent_texts) == 1
+    assert "Доступ к боту отозван" not in tg_session.sent_texts[0][1]
+    await bot.session.close()

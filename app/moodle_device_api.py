@@ -34,7 +34,12 @@ from app.core.user_preferences import (
     load_preferences_map,
     load_user_preferences,
 )
-from app.core.user_sessions import encrypt_cookie, is_valid_cookie_format
+from app.core.user_sessions import (
+    encrypt_cookie,
+    is_valid_cookie_format,
+    restore_user_access,
+    revoke_user_access,
+)
 from app.lms.moodle_web import extract_sesskey, get_moodle_session_cookie, is_login_page
 from app.storage.models import (
     MoodleDeviceModel,
@@ -42,6 +47,7 @@ from app.storage.models import (
     TelegramActivityEventModel,
     FeedbackRequestModel,
     PersonalSyncStateModel,
+    RevokedBotUserModel,
     SyncStateModel,
     TelegramUserActivityModel,
     as_utc,
@@ -141,6 +147,11 @@ class NotifyExpiredRequest(BaseModel):
 
 class FeedbackStatusUpdate(BaseModel):
     status: Literal["new", "in_progress", "resolved"]
+
+
+class RevokeUserRequest(BaseModel):
+    fullname: str | None = Field(default=None, max_length=255)
+    reason: str | None = Field(default=None, max_length=255)
 
 
 async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, str]:
@@ -403,6 +414,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         MoodleDeviceModel.moodle_user_id,
                         MoodleDeviceModel.device_hash,
                         TelegramUserActivityModel.last_activity_at,
+                        RevokedBotUserModel.revoked_at,
                     )
                     .outerjoin(
                         PersonalSyncStateModel,
@@ -416,8 +428,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         TelegramUserActivityModel,
                         TelegramUserActivityModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
                     )
+                    .outerjoin(
+                        RevokedBotUserModel,
+                        RevokedBotUserModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
+                    )
                     .where(MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id)
                     .order_by(MoodleUserAccountModel.updated_at.desc())
+                )
+            ).all()
+            seen_ids = {account.telegram_user_id for account, *_ in rows}
+            standalone_revoked = (
+                await session.scalars(
+                    select(RevokedBotUserModel)
+                    .where(RevokedBotUserModel.telegram_user_id != settings.telegram_chat_id)
+                    .order_by(RevokedBotUserModel.revoked_at.desc())
                 )
             ).all()
         users = [
@@ -428,14 +452,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "moodle_user_id": moodle_user_id,
                 "has_device": bool(device_hash),
                 "session_expired": bool(account.expired_notified),
+                "access_revoked": revoked_at is not None,
                 "last_activity_at": as_utc(last_activity_at).isoformat() if last_activity_at else None,
                 "last_checked_at": as_utc(last_checked_at).isoformat() if last_checked_at else None,
                 "updated_at": as_utc(account.updated_at).isoformat() if account.updated_at else None,
                 "active_now": bool(last_activity_at and as_utc(last_activity_at) >= now - _ACTIVITY_WINDOW),
             }
-            for account, last_checked_at, moodle_user_id, device_hash, last_activity_at in rows
+            for account, last_checked_at, moodle_user_id, device_hash, last_activity_at, revoked_at in rows
         ]
+        for revoked in standalone_revoked:
+            if revoked.telegram_user_id not in seen_ids:
+                users.append({
+                    "telegram_user_id": revoked.telegram_user_id,
+                    "fullname": revoked.fullname,
+                    "group": None,
+                    "moodle_user_id": None,
+                    "has_device": False,
+                    "session_expired": False,
+                    "access_revoked": True,
+                    "last_activity_at": None,
+                    "last_checked_at": None,
+                    "updated_at": as_utc(revoked.revoked_at).isoformat() if revoked.revoked_at else None,
+                    "active_now": False,
+                })
         return JSONResponse({"users": users, "updated_at": now.isoformat()}, headers={"Cache-Control": "no-store"})
+
+    @api.post("/admin/api/users/{telegram_user_id}/revoke", include_in_schema=False)
+    async def dashboard_revoke_user(
+        telegram_user_id: int,
+        payload: Annotated[RevokeUserRequest | None, Body()] = None,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        if telegram_user_id == settings.telegram_chat_id:
+            raise HTTPException(400, "Cannot revoke access for the owner account")
+        fullname = payload.fullname.strip() if payload and payload.fullname else None
+        reason = payload.reason.strip() if payload and payload.reason else None
+        if fullname is None:
+            async with factory() as session:
+                account = await session.get(MoodleUserAccountModel, telegram_user_id)
+                if account is not None:
+                    fullname = account.user_fullname
+        await revoke_user_access(factory, telegram_user_id, fullname=fullname, reason=reason)
+        logger.warning("Admin revoked bot access for telegram_user_id=%s", telegram_user_id)
+        return JSONResponse(
+            {"ok": True, "telegram_user_id": telegram_user_id, "access_revoked": True},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @api.post("/admin/api/users/{telegram_user_id}/restore", include_in_schema=False)
+    async def dashboard_restore_user(
+        telegram_user_id: int,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> JSONResponse:
+        authorize_dashboard(authorization)
+        restored = await restore_user_access(factory, telegram_user_id)
+        if restored:
+            logger.info("Admin restored bot access for telegram_user_id=%s", telegram_user_id)
+        return JSONResponse(
+            {"ok": True, "telegram_user_id": telegram_user_id, "access_revoked": False, "restored": restored},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @api.get("/admin/api/activity", include_in_schema=False)
     async def dashboard_activity(
@@ -612,6 +689,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             .where(
                 MoodleUserAccountModel.expired_notified.is_(True),
                 MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id,
+                ~MoodleUserAccountModel.telegram_user_id.in_(
+                    select(RevokedBotUserModel.telegram_user_id)
+                ),
             )
         )
         if payload is not None and payload.telegram_user_id is not None:
@@ -673,6 +753,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         key = MoodleDeviceModel.pairing_hash if pairing else MoodleDeviceModel.device_hash
         async with factory() as session:
             device = await session.scalar(select(MoodleDeviceModel).where(key == digest))
+            revoked = (
+                await session.get(RevokedBotUserModel, device.telegram_user_id) is not None
+                if device is not None
+                else False
+            )
+        if revoked:
+            raise HTTPException(403, "Bot access revoked")
         now = datetime.now(timezone.utc)
         if device is None or device.telegram_user_id == settings.telegram_chat_id or (
             pairing and (device.pairing_expires_at is None or as_utc(device.pairing_expires_at) <= now)

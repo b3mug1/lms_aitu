@@ -35,7 +35,7 @@ from app.lms.moodle_web import (
     get_moodle_session_cookie,
     is_login_page,
 )
-from app.storage.models import MoodleUserAccountModel
+from app.storage.models import MoodleUserAccountModel, RevokedBotUserModel
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +229,10 @@ async def keep_alive_all_student_sessions(
     async with session_factory() as session:
         result = await session.execute(
             select(MoodleUserAccountModel).where(
-                MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id
+                MoodleUserAccountModel.telegram_user_id != settings.telegram_chat_id,
+                ~MoodleUserAccountModel.telegram_user_id.in_(
+                    select(RevokedBotUserModel.telegram_user_id)
+                ),
             )
         )
         accounts = list(result.scalars().all())
