@@ -74,6 +74,10 @@ function Dashboard() {
   const [feedback, setFeedback] = useState("");
   const [requests, setRequests] = useState([]);
   const [requestStatus, setRequestStatus] = useState("new");
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [modal, setModal] = useState(null);
+  const [modalReason, setModalReason] = useState("");
+  const [modalBusy, setModalBusy] = useState(false);
 
   const load = useCallback(async (key = token) => {
     const params = new URLSearchParams({ service, level, limit: "150" });
@@ -125,31 +129,70 @@ function Dashboard() {
     });
     await load();
   }
-  async function revokeUser(user) {
-    const label = user.fullname || `Telegram ${user.telegram_user_id}`;
-    if (!window.confirm(`Отозвать доступ к боту для «${label}» (${user.telegram_user_id})?`)) return;
-    setFeedback("Отзываю доступ…");
+  async function confirmModalAction(event) {
+    if (event) event.preventDefault();
+    if (!modal || modalBusy) return;
+    setModalBusy(true);
+    const isRevoke = modal.mode === "revoke";
+    setFeedback(isRevoke ? "Отзываю доступ…" : "Восстанавливаю доступ…");
     try {
-      await api(`/admin/api/users/${user.telegram_user_id}/revoke`, token, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fullname: user.fullname || null }),
-      });
+      await Promise.all(
+        modal.targets.map((user) =>
+          api(
+            `/admin/api/users/${user.telegram_user_id}/${isRevoke ? "revoke" : "restore"}`,
+            token,
+            isRevoke
+              ? {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    fullname: user.fullname || null,
+                    reason: modalReason.trim() || null,
+                  }),
+                }
+              : { method: "POST" },
+          ),
+        ),
+      );
+      const count = modal.targets.length;
+      setModal(null);
+      setModalReason("");
+      setSelectedIds([]);
       await load();
-      setFeedback(`Доступ отозван: ${label}`);
-    } catch (err) { setFeedback(err.message); }
+      setFeedback(
+        isRevoke
+          ? `Доступ отозван (${count})`
+          : `Доступ восстановлен (${count})`,
+      );
+    } catch (err) {
+      setFeedback(err.message);
+    } finally {
+      setModalBusy(false);
+    }
   }
-  async function restoreUser(user) {
-    const label = user.fullname || `Telegram ${user.telegram_user_id}`;
-    setFeedback("Восстанавливаю доступ…");
-    try {
-      await api(`/admin/api/users/${user.telegram_user_id}/restore`, token, { method: "POST" });
-      await load();
-      setFeedback(`Доступ восстановлен: ${label}`);
-    } catch (err) { setFeedback(err.message); }
+  function openAccessModal(mode, targets) {
+    if (!targets.length) return;
+    setModalReason("");
+    setModal({ mode, targets });
   }
   const users = data?.users.users || [];
   const shownUsers = users.filter((user) => `${user.fullname || ""} ${user.group || ""} ${user.telegram_user_id}`.toLowerCase().includes(filter.toLowerCase()));
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedUsers = users.filter((user) => selectedSet.has(user.telegram_user_id));
+  const allShownSelected = shownUsers.length > 0 && shownUsers.every((user) => selectedSet.has(user.telegram_user_id));
+  function toggleUserSelection(userId) {
+    setSelectedIds((prev) => prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]);
+  }
+  function toggleAllShown() {
+    if (allShownSelected) {
+      const shownIds = new Set(shownUsers.map((user) => user.telegram_user_id));
+      setSelectedIds((prev) => prev.filter((id) => !shownIds.has(id)));
+    } else {
+      const merged = new Set(selectedIds);
+      shownUsers.forEach((user) => merged.add(user.telegram_user_id));
+      setSelectedIds(Array.from(merged));
+    }
+  }
   const expired = users.filter((user) => user.session_expired && !user.access_revoked).length;
   const revokedCount = users.filter((user) => user.access_revoked).length;
   const withDevice = users.filter((user) => user.has_device).length;
@@ -179,7 +222,8 @@ function Dashboard() {
     </section>
     <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">АККАУНТЫ · {users.length}</span><h2>Студенты</h2></div><div className="user-actions"><input className="search" placeholder="Поиск по имени, группе, Telegram ID" value={filter} onChange={(event) => setFilter(event.target.value)} />{expired > 0 && <button className="button button-primary" onClick={() => remind()}>Напомнить всем · {expired}</button>}</div></div>
       {feedback && <div className="feedback">{feedback}</div>}
-      <div className="table-wrap"><table><thead><tr><th>СТУДЕНТ</th><th>TELEGRAM</th><th>MOODLE</th><th>УСТРОЙСТВО</th><th>СЕССИЯ</th><th>ДОСТУП</th><th>АКТИВНОСТЬ</th><th /></tr></thead><tbody>{shownUsers.map((user) => <tr key={user.telegram_user_id}><td><strong>{user.fullname || "Студент"}</strong><small>{user.group || "Группа не указана"}</small></td><td className="mono">{user.telegram_user_id}</td><td className="mono">{user.moodle_user_id || "—"}</td><td><span className={`tag ${user.has_device ? "tag-green" : ""}`}>{user.has_device ? "РАСШИРЕНИЕ" : "РУЧНОЕ"}</span></td><td><span className={`tag ${user.session_expired ? "tag-red" : "tag-green"}`}>{user.session_expired ? "ИСТЕКЛА" : "АКТИВНА"}</span></td><td><span className={`tag ${user.access_revoked ? "tag-red" : "tag-green"}`}>{user.access_revoked ? "ОТОЗВАН" : "АКТИВЕН"}</span></td><td>{fmtDate(user.last_activity_at)}</td><td><div className="row-actions">{user.session_expired && !user.access_revoked && <button className="button button-quiet" onClick={() => remind(user.telegram_user_id)}>Напомнить</button>}{user.access_revoked ? <button className="button button-quiet" onClick={() => restoreUser(user)}>Вернуть доступ</button> : <button className="button button-danger" onClick={() => revokeUser(user)}>Отозвать доступ</button>}</div></td></tr>)}</tbody></table>{shownUsers.length === 0 && <div className="empty">Подключённых аккаунтов пока нет.</div>}</div>
+      {selectedUsers.length > 0 && <div className="bulk-bar"><span>Выбрано студентов: <b>{selectedUsers.length}</b></span><div className="bulk-actions">{selectedUsers.some((u) => !u.access_revoked) && <button className="button button-danger" onClick={() => openAccessModal("revoke", selectedUsers.filter((u) => !u.access_revoked))}>Отозвать выбранных</button>}{selectedUsers.some((u) => u.access_revoked) && <button className="button button-primary" onClick={() => openAccessModal("restore", selectedUsers.filter((u) => u.access_revoked))}>Вернуть выбранных</button>}<button className="button button-quiet" onClick={() => setSelectedIds([])}>Снять выбор</button></div></div>}
+      <div className="table-wrap"><table><thead><tr><th className="check-col"><input className="row-check" type="checkbox" aria-label="Выбрать всех" checked={allShownSelected} onChange={toggleAllShown} /></th><th>СТУДЕНТ</th><th>TELEGRAM</th><th>MOODLE</th><th>УСТРОЙСТВО</th><th>СЕССИЯ</th><th>ДОСТУП</th><th>АКТИВНОСТЬ</th><th /></tr></thead><tbody>{shownUsers.map((user) => <tr key={user.telegram_user_id} className={selectedSet.has(user.telegram_user_id) ? "row-selected" : ""}><td className="check-col"><input className="row-check" type="checkbox" aria-label={`Выбрать ${user.fullname || user.telegram_user_id}`} checked={selectedSet.has(user.telegram_user_id)} onChange={() => toggleUserSelection(user.telegram_user_id)} /></td><td><strong>{user.fullname || "Студент"}</strong><small>{user.group || "Группа не указана"}</small></td><td className="mono">{user.telegram_user_id}</td><td className="mono">{user.moodle_user_id || "—"}</td><td><span className={`tag ${user.has_device ? "tag-green" : ""}`}>{user.has_device ? "РАСШИРЕНИЕ" : "РУЧНОЕ"}</span></td><td><span className={`tag ${user.session_expired ? "tag-red" : "tag-green"}`}>{user.session_expired ? "ИСТЕКЛА" : "АКТИВНА"}</span></td><td><span className={`tag ${user.access_revoked ? "tag-red" : "tag-green"}`}>{user.access_revoked ? "ОТОЗВАН" : "АКТИВЕН"}</span></td><td>{fmtDate(user.last_activity_at)}</td><td><div className="row-actions">{user.session_expired && !user.access_revoked && <button className="button button-quiet" onClick={() => remind(user.telegram_user_id)}>Напомнить</button>}{user.access_revoked ? <button className="button button-quiet" onClick={() => openAccessModal("restore", [user])}>Вернуть доступ</button> : <button className="button button-danger" onClick={() => openAccessModal("revoke", [user])}>Отозвать доступ</button>}</div></td></tr>)}</tbody></table>{shownUsers.length === 0 && <div className="empty">Подключённых аккаунтов пока нет.</div>}</div>
     </section>
     <section className="panel users-panel"><div className="section-heading"><div><span className="eyebrow">ОБРАТНАЯ СВЯЗЬ · {requests.length}</span><h2>Заявки студентов</h2></div><select value={requestStatus} onChange={(event) => setRequestStatus(event.target.value)}><option value="new">Новые</option><option value="in_progress">В работе</option><option value="resolved">Решённые</option><option value="all">Все</option></select></div>
       <div className="feedback-list">{requests.map((item) => <article className="request-card" key={item.id}><div className="request-meta"><span className={`tag tag-${item.category}`}>{item.category === "suggestion" ? "ПРЕДЛОЖЕНИЕ" : item.category === "complaint" ? "ЖАЛОБА" : "ДРУГОЕ"}</span><strong>{item.fullname || item.username || `Telegram ${item.telegram_user_id}`}</strong><span className="mono">{item.telegram_user_id}</span><time>{fmtDate(item.created_at)}</time></div><p className="request-message">{item.message}</p><div className="request-actions"><span className="tag">{item.status === "new" ? "НОВАЯ" : item.status === "in_progress" ? "В РАБОТЕ" : "РЕШЕНА"}</span>{item.status !== "resolved" && <button className="button button-quiet" onClick={() => updateRequest(item.id, item.status === "new" ? "in_progress" : "resolved")}>{item.status === "new" ? "Взять в работу" : "Отметить решённой"}</button>}</div></article>)}{requests.length === 0 && <div className="empty">Заявок в этой категории пока нет.</div>}</div>
@@ -187,6 +231,14 @@ function Dashboard() {
     <section className="panel logs-panel"><div className="section-heading"><div><span className="eyebrow">ПОСЛЕДНИЕ СОБЫТИЯ</span><h2>Журнал сервисов</h2></div><div className="log-filters"><select value={service} onChange={(event) => setService(event.target.value)}><option value="all">Все сервисы</option><option value="bot">Бот</option><option value="device-api">Device API</option></select><select value={level} onChange={(event) => setLevel(event.target.value)}><option value="ALL">Все уровни</option><option value="WARNING">Предупреждения</option><option value="ERROR">Ошибки</option></select></div></div>
       <div className="logs">{logs.filter((entry) => !filter || entry.message.toLowerCase().includes(filter.toLowerCase())).map((entry, index) => <div className="log-row" key={index}><time>{fmtTime(entry.timestamp)}</time><span className={`level level-${entry.level.toLowerCase()}`}>{entry.level}</span><span className="log-service">{entry.service}</span><span className="log-message">{entry.message}</span></div>)}</div>
     </section>
+    {modal && <div className="modal-backdrop" onClick={() => !modalBusy && setModal(null)}><form className="modal-card" onSubmit={confirmModalAction} onClick={(event) => event.stopPropagation()}>
+      <span className="eyebrow">{modal.mode === "revoke" ? "ОГРАНИЧЕНИЕ ДОСТУПА" : "ВОССТАНОВЛЕНИЕ ДОСТУПА"}</span>
+      <h3>{modal.mode === "revoke" ? `Отозвать доступ (${modal.targets.length})` : `Вернуть доступ (${modal.targets.length})`}</h3>
+      <p>{modal.mode === "revoke" ? "Выбранные студенты перестанут получать уведомления, а бот и расширение заблокируют их запросы." : "Выбранные студенты снова смогут пользоваться ботом и расширением."}</p>
+      <ul className="modal-list">{modal.targets.map((user) => <li key={user.telegram_user_id}><strong>{user.fullname || "Студент"}</strong><span className="mono">{user.telegram_user_id}</span></li>)}</ul>
+      {modal.mode === "revoke" && <input className="modal-input" placeholder="Причина (необязательно)" value={modalReason} onChange={(event) => setModalReason(event.target.value)} maxLength={200} />}
+      <div className="modal-actions"><button type="button" className="button button-quiet" disabled={modalBusy} onClick={() => setModal(null)}>Отмена</button><button type="submit" className={`button ${modal.mode === "revoke" ? "button-danger" : "button-primary"}`} disabled={modalBusy}>{modalBusy ? "Выполняю…" : modal.mode === "revoke" ? "Подтвердить отзыв" : "Вернуть доступ"}</button></div>
+    </form></div>}
     <footer>MOODLE NOTIFIER <span>Данные панели защищены ключом администратора</span>{error && <span className="text-red">{error}</span>}</footer>
   </main>;
 }
