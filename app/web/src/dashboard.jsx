@@ -17,7 +17,7 @@ async function api(path, token, options = {}) {
     if (path === "/admin/api/notify-expired") {
       throw new Error("Отправка напоминаний недоступна: сервер не нашёл маршрут запроса.");
     }
-    throw new Error("Панель не настроена на сервере.");
+    throw new Error("Маршрут не найден или панель не настроена на сервере (HTTP 404).");
   }
   if (!response.ok) throw new Error(`Сервер ответил HTTP ${response.status}`);
   return response.json();
@@ -142,12 +142,16 @@ function Dashboard() {
     } catch (err) { setFeedback(err.message); }
   }
   async function updateRequest(id, status) {
-    await api(`/admin/api/feedback/${id}`, token, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
-    await load();
+    setFeedback("Обновляю статус заявки…");
+    try {
+      await api(`/admin/api/feedback/${id}`, token, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      await load();
+      setFeedback("Статус заявки обновлён");
+    } catch (err) { setFeedback(err.message); }
   }
   async function confirmModalAction(event) {
     if (event) event.preventDefault();

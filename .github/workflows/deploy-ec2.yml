@@ -73,8 +73,13 @@ jobs:
             cp "$STAGE/pyproject.toml" "$STAGE/README.md" "$STAGE/.env.example" "$STAGE/docker-compose.yml" "$STAGE/Dockerfile" "$TARGET/"
             mkdir -p "$TARGET/scripts"
             cp -a "$STAGE/scripts/." "$TARGET/scripts/"
+            if [ -x "$TARGET/.venv/bin/pip" ]; then
+              "$TARGET/.venv/bin/pip" install -q -e "$TARGET[device-api]"
+            fi
             LOG_DIR="$TARGET/data/logs"
             install -d "$LOG_DIR"
+            printf '[Unit]\nAfter=docker.service network-online.target\nWants=docker.service network-online.target\n' > "$STAGE/docker-deps.conf"
+            sudo install -D -m 0644 "$STAGE/docker-deps.conf" "/etc/systemd/system/moodle-bot.service.d/40-docker.conf"
             printf '[Service]\nEnvironment="SERVICE_LOG_DIR=%s"\n' "$LOG_DIR" > "$STAGE/service-logs.conf"
             for service in moodle-bot moodle-device-api; do
               sudo install -D -m 0644 "$STAGE/service-logs.conf" "/etc/systemd/system/$service.service.d/50-service-logs.conf"
