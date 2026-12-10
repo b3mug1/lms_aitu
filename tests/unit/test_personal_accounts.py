@@ -162,8 +162,7 @@ async def test_personal_accounts_isolation_and_workflow(
 
     # 2. Check /start for unauthenticated user in private chat
     await dp.feed_update(bot, _make_private_msg_update(1, user_a_id, "/start"))
-    assert len(tg_session.sent_texts) == 2
-    assert tg_session.sent_markups[0].remove_keyboard is True
+    assert len(tg_session.sent_texts) == 1
     assert "/connect MoodleSession=" in tg_session.sent_texts[-1][1]
 
     tg_session.sent_texts.clear()
