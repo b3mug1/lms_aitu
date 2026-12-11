@@ -998,6 +998,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         snap = payload.snapshot
         now = datetime.now(timezone.utc)
+        grades_map = {
+            grade.id: [grade.grade_formatted, grade.feedback or ""]
+            for grade in snap.grades
+        }
+        assignments_map = {
+            item.id: [item.due_at.isoformat() if item.due_at else None, item.submitted]
+            for item in snap.assignments
+        }
+        outbound_messages: list[str] = []
+
         async with factory.begin() as session:
             account = await session.get(
                 MoodleUserAccountModel, device.telegram_user_id, with_for_update=True
@@ -1017,11 +1027,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session.add(
                     PersonalSyncStateModel(
                         telegram_user_id=device.telegram_user_id,
+                        grades_json=json.dumps(grades_map, ensure_ascii=False),
+                        assignments_json=json.dumps(assignments_map, ensure_ascii=False),
                         last_checked_at=now,
                     )
                 )
             else:
+                from app.notifications.formatter import (
+                    format_grade_notification,
+                    format_new_assignment,
+                )
+
+                prev_grades = json.loads(state.grades_json or "{}")
+                prev_assignments = json.loads(state.assignments_json or "{}")
+                prefs = await load_user_preferences(
+                    settings, factory, device.telegram_user_id
+                )
+                for grade in snap.grades:
+                    if prefs.is_course_muted(grade.course_id):
+                        continue
+                    prev = prev_grades.get(grade.id)
+                    if prev is None and prefs.notify_grades:
+                        outbound_messages.append(
+                            format_grade_notification(grade, is_update=False, lang=prefs.language)
+                        )
+                    elif prev is not None and prev[0] != grade.grade_formatted and prefs.notify_grades:
+                        outbound_messages.append(
+                            format_grade_notification(
+                                grade,
+                                is_update=True,
+                                previous_grade=str(prev[0]),
+                                lang=prefs.language,
+                            )
+                        )
+                for item in snap.assignments:
+                    if prefs.is_course_muted(item.course_id) or not prefs.notify_assignments:
+                        continue
+                    if item.id not in prev_assignments:
+                        outbound_messages.append(
+                            format_new_assignment(
+                                item, settings.tz_info, lang=prefs.language
+                            )
+                        )
+                state.grades_json = json.dumps(grades_map, ensure_ascii=False)
+                state.assignments_json = json.dumps(assignments_map, ensure_ascii=False)
                 state.last_checked_at = now
+
+        for msg_text in outbound_messages[:15]:
+            await send_telegram_bot_message(settings, device.telegram_user_id, msg_text)
+            await asyncio.sleep(0.04)
 
         if redis_client is not None:
             from hashlib import sha256
