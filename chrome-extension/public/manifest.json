@@ -3,7 +3,7 @@
   "name": "Moodle → Telegram Session Sync",
   "short_name": "Moodle TG Sync",
   "version": "1.0.0",
-  "description": "Связывает личный аккаунт Moodle (lms.astanait.edu.kz) с Telegram-ботом и автоматически обновляет сессию.",
+  "description": "Связывает личный аккаунт Moodle (lms.astanait.edu.kz) с Telegram-ботом и синхронизирует учебные данные.",
   "permissions": [
     "cookies",
     "storage",

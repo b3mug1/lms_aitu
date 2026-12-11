@@ -3,7 +3,7 @@ import test from "node:test";
 import { ApiError, createDeviceApiClient } from "../src/shared/api-client.ts";
 import { createMoodlePageVerifier } from "../src/shared/sync-engine.ts";
 
-test("createDeviceApiClient sends exact Authorization header and JSON body to /v1/pair and /v1/session", async () => {
+test("createDeviceApiClient sends exact Authorization header and JSON body to /v1/pair, /v1/session, and /v1/snapshot", async () => {
   const requests: Array<{ url: string; method: string; auth: string | null; body: string }> = [];
 
   const mockFetch: typeof fetch = async (input, init) => {
@@ -26,29 +26,39 @@ test("createDeviceApiClient sends exact Authorization header and JSON body to /v
   };
 
   const client = createDeviceApiClient(mockFetch);
-  const token = await client.pairDevice("pair_code_abc", "moodle_cookie_1");
+  const token = await client.pairDevice("pair_code_abc", 9012);
   assert.equal(token, "dev_tok_123");
 
-  await client.pushSession(token, "moodle_cookie_2");
+  await client.pushSession(token, 9012);
+  const snapshot = {
+    fetched_at: "2026-12-11T00:00:00Z", mode: "browser_extension", user_fullname: "",
+    courses: [], assignments: [], grades: [],
+  };
+  await client.pushSnapshot(token, 9012, snapshot);
 
   assert.deepEqual(requests, [
     {
       url: "https://moodle-api.b3mug1.dev/v1/pair",
       method: "POST",
       auth: "Bearer pair_code_abc",
-      body: JSON.stringify({ cookie: "moodle_cookie_1" }),
+      body: JSON.stringify({ moodle_user_id: 9012 }),
     },
     {
       url: "https://moodle-api.b3mug1.dev/v1/session",
       method: "POST",
       auth: "Bearer dev_tok_123",
-      body: JSON.stringify({ cookie: "moodle_cookie_2" }),
+      body: JSON.stringify({ moodle_user_id: 9012 }),
+    },
+    {
+      url: "https://moodle-api.b3mug1.dev/v1/snapshot",
+      method: "POST",
+      auth: "Bearer dev_tok_123",
+      body: JSON.stringify({ moodle_user_id: 9012, snapshot }),
     },
   ]);
 });
 
 test("createDeviceApiClient maps HTTP 401/409/503 and redacts echoed secrets in error details", async () => {
-  const secretCookie = "super_secret_cookie_val";
   const secretToken = "super_secret_token_val_12345678901234567890";
 
   const makeErrorClient = (status: number, detail: string) =>
@@ -60,26 +70,25 @@ test("createDeviceApiClient maps HTTP 401/409/503 and redacts echoed secrets in 
     );
 
   await assert.rejects(
-    () => makeErrorClient(401, "Invalid device authorization").pushSession(secretToken, secretCookie),
+    () => makeErrorClient(401, "Invalid device authorization").pushSession(secretToken, 9012),
     (err: unknown) => err instanceof ApiError && err.status === 401 && err.kind === "unauthorized",
   );
 
   await assert.rejects(
-    () => makeErrorClient(409, "Account mismatch").pushSession(secretToken, secretCookie),
+    () => makeErrorClient(409, "Account mismatch").pushSession(secretToken, 9012),
     (err: unknown) => err instanceof ApiError && err.status === 409 && err.kind === "account_mismatch",
   );
 
   await assert.rejects(
     () =>
-      makeErrorClient(503, `Proxy echoed ${secretCookie} and ${secretToken}`).pushSession(
+      makeErrorClient(503, `Proxy echoed ${secretToken}`).pushSession(
         secretToken,
-        secretCookie,
+        9012,
       ),
     (err: unknown) =>
       err instanceof ApiError &&
       err.status === 503 &&
       err.retryable === true &&
-      !err.message.includes(secretCookie) &&
       !err.message.includes(secretToken),
   );
 });

@@ -23,10 +23,10 @@
 
       <!-- View 1: Disconnected landing -->
       <section id="view-welcome" class="card hidden">
-        <h2 class="card-title">Синхронизация сессии Moodle</h2>
+        <h2 class="card-title">Синхронизация данных Moodle</h2>
         <p class="muted">
-          Расширение автоматически передаёт обновлённую cookie <code>MoodleSession</code>
-          вашему Telegram-боту, чтобы вы получали уведомления о дедлайнах и оценках без ручного копирования.
+          Расширение передаёт данные Moodle боту, чтобы вы получали в Telegram уведомления
+          о дедлайнах, оценках и посещаемости.
         </p>
 
         <ol class="steps-mini">
@@ -169,9 +169,9 @@
         <summary>Права доступа и приватность</summary>
         <p>
           Расширение имеет доступ только к <code>lms.astanait.edu.kz</code> и
-          <code>moodle-api.b3mug1.dev</code>. Читается только cookie <code>MoodleSession</code>
-          (path <code>/</code>) и <code>M.cfg.userId</code>. Пароли, другие сайты и остальные
-          cookies не читаются и не сохраняются.
+          <code>moodle-api.b3mug1.dev</code>. Бот получает идентификатор аккаунта, курсы,
+          дедлайны, оценки и посещаемость. Cookie <code>MoodleSession</code> используется
+          только в браузере.
         </p>
       </details>
     </main>

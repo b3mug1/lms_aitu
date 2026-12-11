@@ -185,7 +185,7 @@ function render(snapshot: ExtensionSnapshot): void {
         break;
       case "account_mismatch":
         statusHeadline.textContent = "Обнаружен другой аккаунт Moodle";
-        statusSubline.textContent = "Отправка cookie приостановлена для защиты аккаунта";
+        statusSubline.textContent = "Отправка данных приостановлена для защиты аккаунта";
         break;
       default:
         statusHeadline.textContent = "Ошибка синхронизации";
@@ -237,7 +237,7 @@ function render(snapshot: ExtensionSnapshot): void {
   } else if (localDisconnectNotice) {
     setBanner(
       "info",
-      "Локальный токен удалён с этого устройства. Чтобы отозвать серверную привязку и удалить сессию в боте, отправьте /disconnect в личном чате с Telegram-ботом.",
+      "Локальный токен удалён с этого устройства. Чтобы отозвать серверную привязку и удалить данные в боте, отправьте /disconnect в личном чате с Telegram-ботом.",
     );
   } else if (syncState.errorMessage && !inPairWizard) {
     setBanner("warn", syncState.errorMessage);
@@ -283,12 +283,12 @@ async function beginConnect(): Promise<void> {
           data_collection: ["websiteContent"],
         });
         if (!granted) {
-          setBanner("warn", "Разрешите передачу Moodle-сессии, чтобы подключить аккаунт.");
+          setBanner("warn", "Разрешите передачу данных Moodle, чтобы подключить аккаунт.");
           return;
         }
       }
     } catch {
-      setBanner("danger", "Не удалось проверить разрешение Firefox на передачу Moodle-сессии.");
+      setBanner("danger", "Не удалось проверить разрешение Firefox на передачу данных Moodle.");
       return;
     }
   }

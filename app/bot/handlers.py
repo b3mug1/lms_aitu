@@ -101,8 +101,13 @@ from app.scholarship import (
     format_manual_full_grade,
     format_manual_scholarship,
 )
-from app.storage.models import CourseModel, FeedbackRequestModel, as_utc
+from app.storage.models import CourseModel, FeedbackRequestModel, MoodleDeviceModel, as_utc
 from app.storage.repository import LMSRepository
+
+
+class _DeviceSnapshotPending(LMSError):
+    """A paired extension has not uploaded its first snapshot."""
+
 
 BOT_COMMANDS = [
     BotCommand(command="start", description="Открыть главное меню"),
@@ -396,17 +401,9 @@ def create_bot_router(
                 return list(await LMSRepository(session).list_courses())
         if settings.moodle_cookie_encryption_key is None:
             return []
-        cookie = await load_user_cookie(settings, session_factory, user_id)
-        if cookie is None:
-            return []
-        cached = await aget_cached_snapshot(
-            settings.database_url, user_id, cookie, redis_client=redis_client
-        )
-        if cached is not None:
-            return cached.courses
         try:
-            snap = await _fetch_user_snapshot(user_id, cookie)
-            return snap.courses
+            snap = await _fetch_user_snapshot(user_id)
+            return snap.courses if snap is not None else []
         except Exception:
             return []
 
@@ -615,21 +612,24 @@ def create_bot_router(
         finally:
             await client.close()
 
-    async def _fetch_user_snapshot(user_id: int, cookie: str, *, refresh: bool = False) -> LMSSnapshot:
+    async def _fetch_user_snapshot(user_id: int, *, refresh: bool = False) -> LMSSnapshot | None:
+        async with session_factory() as session:
+            device = await session.get(MoodleDeviceModel, user_id)
+        if device is not None and device.device_hash is not None:
+            if device.snapshot_json is None:
+                raise _DeviceSnapshotPending
+            return LMSSnapshot.model_validate_json(device.snapshot_json)
+
+        cookie = await load_user_cookie(settings, session_factory, user_id)
+        if cookie is None:
+            return None
         if not refresh:
             cached = await aget_cached_snapshot(
                 settings.database_url, user_id, cookie, redis_client=redis_client
             )
             if cached is not None:
                 return cached
-        try:
-            snapshot = await _fetch_snapshot(cookie)
-        except LMSConnectionError:
-            if redis_client is not None:
-                raw = await redis_client.get(f"moodle:device_snapshot:{db_scope}:{user_id}")
-                if raw is not None:
-                    return LMSSnapshot.model_validate_json(raw)
-            raise
+        snapshot = await _fetch_snapshot(cookie)
         await aset_cached_snapshot(
             settings.database_url, user_id, cookie, snapshot, redis_client=redis_client
         )
@@ -642,7 +642,7 @@ def create_bot_router(
         prefs: UserPreferences | None = None,
         inline: bool = False,
     ) -> tuple[bool, LMSSnapshot | None]:
-        """Load only the calling private user's Moodle account and live data."""
+        """Load Moodle data scoped to the calling private user."""
         async def respond(text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
             await _respond_menu(message, text, reply_markup, lang=lang, inline=inline)
 
@@ -662,11 +662,9 @@ def create_bot_router(
             await respond(t("personal_not_configured", lang))
             return True, None
         try:
-            cookie = await load_user_cookie(settings, session_factory, message.from_user.id)
-            if cookie is None:
-                snapshot = None
-            else:
-                snapshot = await _fetch_user_snapshot(message.from_user.id, cookie, refresh=refresh)
+            snapshot = await _fetch_user_snapshot(message.from_user.id, refresh=refresh)
+        except _DeviceSnapshotPending:
+            await respond(t("device_snapshot_pending", lang))
         except LMSAuthError:
             has_device = await has_paired_device(session_factory, message.from_user.id)
             text, markup = build_session_expired_prompt(
@@ -719,14 +717,18 @@ def create_bot_router(
                 pass
             return True, None
         try:
-            cookie = await load_user_cookie(settings, session_factory, callback.from_user.id)
-            if cookie is None:
+            snapshot = await _fetch_user_snapshot(callback.from_user.id)
+            if snapshot is None:
                 try:
                     await callback.answer(t("connect_first_short", lang), show_alert=True)
                 except TelegramBadRequest:
                     pass
-                return True, None
-            return True, await _fetch_user_snapshot(callback.from_user.id, cookie)
+            return True, snapshot
+        except _DeviceSnapshotPending:
+            try:
+                await callback.answer(t("device_snapshot_pending", lang), show_alert=True)
+            except TelegramBadRequest:
+                pass
         except LMSAuthError:
             try:
                 await callback.answer(t("session_expired_alert", lang), show_alert=True)
@@ -1405,41 +1407,46 @@ def create_bot_router(
                 pass
             return
 
-        cookie = await load_user_cookie(settings, session_factory, user_id)
         transient_error = False
-        if cookie is not None:
+        try:
+            snapshot = await _fetch_user_snapshot(user_id, refresh=True)
+        except _DeviceSnapshotPending:
             try:
-                snapshot = await _fetch_user_snapshot(user_id, cookie, refresh=True)
-            except LMSAuthError:
-                snapshot = None
-            except UserSessionError:
-                snapshot = None
-            except LMSError:
-                snapshot = None
-                transient_error = True
-            except Exception:
-                snapshot = None
-                transient_error = True
+                await callback.answer(t("device_snapshot_pending", lang), show_alert=True)
+            except TelegramBadRequest:
+                pass
+            return
+        except (LMSAuthError, UserSessionError):
+            snapshot = None
+        except Exception:
+            snapshot = None
+            transient_error = True
 
-            if snapshot is not None:
-                await _clear_awaiting_cookie(user_id)
-                await update_user_profile(
-                    session_factory,
-                    user_id,
-                    user_fullname=snapshot.user_fullname or None,
-                    user_group=snapshot.user_group or None,
-                    user_barcode=snapshot.user_barcode or None,
-                    expired_notified=False,
-                )
+        if snapshot is not None:
+            await _clear_awaiting_cookie(user_id)
+            if await has_paired_device(session_factory, user_id):
                 try:
-                    await callback.answer(t("session_active_toast", lang))
+                    await callback.answer(t("device_snapshot_available", lang), show_alert=True)
                 except TelegramBadRequest:
                     pass
-                await msg.answer(
-                    t("session_active_now", lang),
-                    reply_markup=build_main_menu(lang),
-                )
                 return
+            await update_user_profile(
+                session_factory,
+                user_id,
+                user_fullname=snapshot.user_fullname or None,
+                user_group=snapshot.user_group or None,
+                user_barcode=snapshot.user_barcode or None,
+                expired_notified=False,
+            )
+            try:
+                await callback.answer(t("session_active_toast", lang))
+            except TelegramBadRequest:
+                pass
+            await msg.answer(
+                t("session_active_now", lang),
+                reply_markup=build_main_menu(lang),
+            )
+            return
 
         await _set_awaiting_cookie(user_id)
         has_device = await has_paired_device(session_factory, user_id)

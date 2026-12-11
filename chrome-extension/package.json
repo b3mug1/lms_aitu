@@ -2,7 +2,7 @@
   "name": "moodle-tg-extension",
   "version": "1.0.0",
   "private": true,
-  "description": "Chrome Extension (Manifest V3) for syncing student MoodleSession cookies to the Telegram notifier bot.",
+  "description": "Chrome Extension (Manifest V3) for syncing student Moodle data to the Telegram notifier bot.",
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",

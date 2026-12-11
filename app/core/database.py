@@ -109,3 +109,6 @@ async def init_db(engine: AsyncEngine) -> None:
         )
         if "pairing_message_id" not in device_columns:
             await conn.execute(text("ALTER TABLE moodle_devices ADD COLUMN pairing_message_id BIGINT"))
+        if "snapshot_json" not in device_columns:
+            add_column = "ADD COLUMN IF NOT EXISTS" if conn.dialect.name == "postgresql" else "ADD COLUMN"
+            await conn.execute(text(f"ALTER TABLE moodle_devices {add_column} snapshot_json TEXT"))

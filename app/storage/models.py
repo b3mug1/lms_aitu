@@ -132,7 +132,7 @@ class SyncStateModel(Base):
 
 
 class MoodleUserAccountModel(Base):
-    """Encrypted Moodle session associated with one private Telegram account."""
+    """Private Telegram account with an optional server-side Moodle session."""
 
     __tablename__ = "moodle_user_accounts"
 
@@ -192,6 +192,7 @@ class MoodleDeviceModel(Base):
     pairing_message_id: Mapped[int | None] = mapped_column(BigInteger)
     device_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     moodle_user_id: Mapped[int | None] = mapped_column(BigInteger)
+    snapshot_json: Mapped[str | None] = mapped_column(Text)
 
 
 class PersonalSyncStateModel(Base):

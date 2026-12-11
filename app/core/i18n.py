@@ -164,6 +164,16 @@ _STRINGS: dict[str, dict[Language, str]] = {
         "ru": "<b>Ошибка получения данных</b>\n\nНе удалось загрузить сведения из Moodle. Повторите попытку позже.",
         "en": "<b>Data retrieval failed</b>\n\nCould not retrieve data from Moodle. Please try again later.",
     },
+    "device_snapshot_pending": {
+        "ru": "Данные Moodle ещё не получены. Откройте расширение и нажмите «Проверить сейчас».",
+        "en": "Moodle data has not arrived yet. Open the extension and select Check now.",
+        "kk": "Moodle деректері әлі алынбады. Кеңейтімді ашып, «Қазір тексеру» түймесін басыңыз.",
+    },
+    "device_snapshot_available": {
+        "ru": "Данные Moodle получены. Чтобы обновить их, нажмите «Проверить сейчас» в расширении.",
+        "en": "Moodle data is available. To refresh it, select Check now in the extension.",
+        "kk": "Moodle деректері алынды. Жаңарту үшін кеңейтімде «Қазір тексеру» түймесін басыңыз.",
+    },
     "moodle_fetch_failed_check": {
         "kk": "<b>Деректерді алу қатесі</b>\n\nMoodle деректерін алу мүмкін болмады. Сессияның өзектілігін тексеріп, кейінірек қайталап көріңіз.",
         "ru": "<b>Ошибка получения данных</b>\n\nНе удалось загрузить данные из Moodle. Проверьте актуальность сессии и повторите попытку позже.",

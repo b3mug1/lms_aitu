@@ -131,6 +131,7 @@ export interface SyncCoordinatorDeps {
   moodleVerifier: MoodlePageVerifier;
   apiClient: DeviceApiClient;
   storage: StorageAdapter;
+  collectSnapshot?: typeof collectBrowserMoodleSnapshot;
   now?: () => number;
   hashFn?: (value: string) => Promise<string>;
 }
@@ -140,6 +141,7 @@ export class SyncCoordinator {
   private readonly moodleVerifier: MoodlePageVerifier;
   private readonly apiClient: DeviceApiClient;
   private readonly storage: StorageAdapter;
+  private readonly collectSnapshot: typeof collectBrowserMoodleSnapshot;
   private readonly now: () => number;
   private readonly hashFn: (value: string) => Promise<string>;
   private inFlight: Promise<ExtensionSnapshot> | null = null;
@@ -150,6 +152,7 @@ export class SyncCoordinator {
     this.moodleVerifier = deps.moodleVerifier;
     this.apiClient = deps.apiClient;
     this.storage = deps.storage;
+    this.collectSnapshot = deps.collectSnapshot ?? collectBrowserMoodleSnapshot;
     this.now = deps.now ?? (() => Date.now());
     this.hashFn = deps.hashFn ?? sha256Hex;
   }
@@ -200,6 +203,15 @@ export class SyncCoordinator {
       userId: verified.userId,
       reason: null,
     };
+  }
+
+  private async readSnapshot(userId: number, cookie: string) {
+    const snapshot = await this.collectSnapshot(userId);
+    const currentCookie = await readMoodleSessionCookie(this.cookies, this.now());
+    if (!snapshot || currentCookie !== cookie) {
+      throw new ApiError(null, "transient_error", "Не удалось собрать данные из активной сессии Moodle. Повторите проверку.");
+    }
+    return snapshot;
   }
 
   async pair(rawPairingCode: string): Promise<ExtensionSnapshot> {
@@ -270,9 +282,22 @@ export class SyncCoordinator {
 
       const freshCookie = (await readMoodleSessionCookie(this.cookies, this.now())) ?? cookieBefore;
 
+      let paired: LocalStorageData | null = null;
+      const cookieHash = await this.hashFn(freshCookie);
       try {
-        const deviceToken = await this.apiClient.pairDevice(pairingCode, freshCookie);
-        const cookieHash = await this.hashFn(freshCookie);
+        const snapshot = await this.readSnapshot(verified.userId, freshCookie);
+        const deviceToken = await this.apiClient.pairDevice(pairingCode, verified.userId);
+        paired = {
+          deviceToken,
+          moodleUserId: verified.userId,
+          syncState: {
+            ...createDefaultSyncState(),
+            status: "checking",
+            activeMoodleUserId: verified.userId,
+          },
+        };
+        await this.storage.setLocal(paired);
+        await this.apiClient.pushSnapshot(deviceToken, verified.userId, snapshot);
         const syncedAt = this.nowIso();
 
         const next: LocalStorageData = {
@@ -302,6 +327,12 @@ export class SyncCoordinator {
           error instanceof ApiError
             ? error
             : new ApiError(null, "transient_error", "Не удалось выполнить привязку устройства.");
+
+        if (paired) {
+          return this.handleFailure(paired, cookieHash, apiErr, [
+            paired.deviceToken, pairingCode, freshCookie,
+          ]);
+        }
 
         const next: LocalStorageData = {
           deviceToken: null,
@@ -441,7 +472,7 @@ export class SyncCoordinator {
             autoSyncPaused: true,
             nextRetryAt: null,
             errorCode: 409,
-            errorMessage: `Активный аккаунт Moodle (ID ${verified.userId}) отличается от подключённого (ID ${current.moodleUserId}). Отправка cookie остановлена.`,
+            errorMessage: `Активный аккаунт Moodle (ID ${verified.userId}) отличается от подключённого (ID ${current.moodleUserId}). Отправка данных остановлена.`,
             activeMoodleUserId: verified.userId,
           },
         };
@@ -456,46 +487,9 @@ export class SyncCoordinator {
       const freshCookie = (await readMoodleSessionCookie(this.cookies, this.now())) ?? cookieBefore;
       const finalHash = await this.hashFn(freshCookie);
 
-      const shouldPush =
-        force ||
-        current.syncState.status !== "connected" ||
-        sessionCache.lastSyncedCookieHash !== finalHash;
-
-      if (!shouldPush) {
-        const next: LocalStorageData = {
-          ...current,
-          syncState: {
-            ...current.syncState,
-            status: "connected",
-            lastCheckedAt: checkedAt,
-            consecutiveErrors: 0,
-            autoSyncPaused: false,
-            nextRetryAt: null,
-            errorCode: null,
-            errorMessage: null,
-            activeMoodleUserId: verified.userId,
-          },
-        };
-        await this.storage.setLocal(next);
-        return toExtensionSnapshot(next);
-      }
-
       try {
-        await this.apiClient.pushSession(current.deviceToken, freshCookie);
-        if (this.apiClient.pushSnapshot) {
-          try {
-            const snapshot = await collectBrowserMoodleSnapshot();
-            if (snapshot) {
-              await this.apiClient.pushSnapshot(
-                current.deviceToken,
-                current.moodleUserId,
-                snapshot,
-              );
-            }
-          } catch {
-            // Snapshot collection is best-effort and must not fail session sync.
-          }
-        }
+        const snapshot = await this.readSnapshot(verified.userId, freshCookie);
+        await this.apiClient.pushSnapshot(current.deviceToken, verified.userId, snapshot);
         const syncedAt = this.nowIso();
         const next: LocalStorageData = {
           ...current,
@@ -521,7 +515,7 @@ export class SyncCoordinator {
         const apiErr =
           error instanceof ApiError
             ? error
-            : new ApiError(null, "transient_error", "Неизвестная ошибка при отправке сессии.");
+            : new ApiError(null, "transient_error", "Неизвестная ошибка при отправке данных Moodle.");
         return this.handleFailure(
           current,
           finalHash,

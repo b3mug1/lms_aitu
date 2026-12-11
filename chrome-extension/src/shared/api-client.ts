@@ -1,4 +1,5 @@
 import { API_PAIR_URL, API_SESSION_URL, API_SNAPSHOT_URL, REQUEST_TIMEOUT_MS } from "./constants.ts";
+import type { BrowserLMSSnapshot } from "./moodle-scraper.ts";
 import { sanitizeText } from "./sanitize.ts";
 
 export type ApiErrorKind =
@@ -22,9 +23,9 @@ export class ApiError extends Error {
 }
 
 export interface DeviceApiClient {
-  pairDevice(pairingCode: string, cookie: string): Promise<string>;
-  pushSession(deviceToken: string, cookie: string): Promise<void>;
-  pushSnapshot?(deviceToken: string, moodleUserId: number | null, snapshot: unknown): Promise<void>;
+  pairDevice(pairingCode: string, moodleUserId: number): Promise<string>;
+  pushSession(deviceToken: string, moodleUserId: number): Promise<void>;
+  pushSnapshot(deviceToken: string, moodleUserId: number, snapshot: BrowserLMSSnapshot): Promise<void>;
 }
 
 async function readSafeDetail(
@@ -106,7 +107,7 @@ export function createDeviceApiClient(
   async function postJson(
     url: string,
     bearerToken: string,
-    cookie: string,
+    body: { moodle_user_id: number; snapshot?: BrowserLMSSnapshot },
     isPairing: boolean,
   ): Promise<Response> {
     const controller = new AbortController();
@@ -119,13 +120,13 @@ export function createDeviceApiClient(
           Accept: "application/json",
           Authorization: `Bearer ${bearerToken}`,
         },
-        body: JSON.stringify({ cookie }),
+        body: JSON.stringify(body),
         cache: "no-store",
         signal: controller.signal,
       });
 
       if (!response.ok) {
-        const detail = await readSafeDetail(response, [bearerToken, cookie]);
+        const detail = await readSafeDetail(response, [bearerToken]);
         throw classifyHttpError(response.status, detail, isPairing);
       }
 
@@ -148,8 +149,8 @@ export function createDeviceApiClient(
   }
 
   return {
-    async pairDevice(pairingCode: string, cookie: string): Promise<string> {
-      const response = await postJson(API_PAIR_URL, pairingCode, cookie, true);
+    async pairDevice(pairingCode: string, moodleUserId: number): Promise<string> {
+      const response = await postJson(API_PAIR_URL, pairingCode, { moodle_user_id: moodleUserId }, true);
       let payload: unknown;
       try {
         payload = await response.json();
@@ -167,33 +168,12 @@ export function createDeviceApiClient(
       return (payload as { device_token: string }).device_token;
     },
 
-    async pushSession(deviceToken: string, cookie: string): Promise<void> {
-      await postJson(API_SESSION_URL, deviceToken, cookie, false);
+    async pushSession(deviceToken: string, moodleUserId: number): Promise<void> {
+      await postJson(API_SESSION_URL, deviceToken, { moodle_user_id: moodleUserId }, false);
     },
 
-    async pushSnapshot(
-      deviceToken: string,
-      moodleUserId: number | null,
-      snapshot: unknown,
-    ): Promise<void> {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-      try {
-        const response = await fetch(API_SNAPSHOT_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${deviceToken}`,
-          },
-          body: JSON.stringify({ moodle_user_id: moodleUserId, snapshot }),
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          throw classifyHttpError(response.status, "", false);
-        }
-      } finally {
-        clearTimeout(timer);
-      }
+    async pushSnapshot(deviceToken, moodleUserId, snapshot): Promise<void> {
+      await postJson(API_SNAPSHOT_URL, deviceToken, { moodle_user_id: moodleUserId, snapshot }, false);
     },
   };
 }

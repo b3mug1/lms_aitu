@@ -148,7 +148,7 @@ async def load_user_cookie(
     async with session_factory() as session:
         account = await session.get(MoodleUserAccountModel, telegram_user_id)
         encrypted_cookie = account.encrypted_cookie if account else None
-    if encrypted_cookie is None:
+    if not encrypted_cookie:
         return None
     return decrypt_cookie(settings, encrypted_cookie)
 

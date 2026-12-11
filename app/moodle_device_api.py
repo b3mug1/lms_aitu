@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import shutil
@@ -15,13 +14,13 @@ from typing import Annotated, Literal
 
 import httpx
 from aiogram.types import InlineKeyboardMarkup
-from bs4 import BeautifulSoup
 from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import Settings
@@ -37,13 +36,10 @@ from app.core.user_preferences import (
     load_user_preferences,
 )
 from app.core.user_sessions import (
-    encrypt_cookie,
-    is_valid_cookie_format,
     restore_user_access,
     revoke_user_access,
 )
 from app.lms.base import LMSSnapshot
-from app.lms.moodle_web import extract_sesskey, get_moodle_session_cookie, is_login_page
 from app.storage.models import (
     MoodleDeviceModel,
     MoodleUserAccountModel,
@@ -58,18 +54,12 @@ from app.storage.models import (
 
 _MAX_REQUEST_BODY_BYTES = 8192
 _MAX_SNAPSHOT_BODY_BYTES = 262_144
-_MAX_MOODLE_HTML_BYTES = 2_000_000
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX_REQUESTS = 120
 _RATE_LIMIT_MAX_TOKEN_REQUESTS = 12
 _RATE_LIMIT_MAX_KEYS = 10_000
 _ACTIVITY_WINDOW = timedelta(minutes=5)
 _DASHBOARD_ASSETS = Path(__file__).parent / "web"
-_VERIFY_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/131.0.0.0 Safari/537.36"
-)
 logger = logging.getLogger(__name__)
 
 
@@ -146,8 +136,16 @@ class _RequestBodyLimit:
         await self.app(scope, bounded_receive, send)
 
 
+MoodleUserId = Annotated[int, Field(strict=True, gt=0, lt=2**63)]
+
+
+class DeviceIdentity(BaseModel):
+    moodle_user_id: MoodleUserId
+
+
 class SessionUpdate(BaseModel):
-    cookie: Annotated[SecretStr, Field(min_length=1, max_length=512)]
+    # Older extensions send a cookie alone; authenticate the device and ignore the cookie.
+    moodle_user_id: MoodleUserId | None = None
 
 
 class NotifyExpiredRequest(BaseModel):
@@ -167,90 +165,8 @@ class BroadcastRequest(BaseModel):
     message: Annotated[str, Field(min_length=1, max_length=3500)]
 
 
-class DeviceSnapshotPayload(BaseModel):
-    moodle_user_id: int | None = None
+class DeviceSnapshotPayload(DeviceIdentity):
     snapshot: LMSSnapshot
-
-
-async def verify_moodle_session(settings: Settings, cookie: str) -> tuple[int, str]:
-    if not is_valid_cookie_format(cookie):
-        raise HTTPException(400, "Invalid Moodle session")
-    base = httpx.URL(settings.moodle_base_url)
-    cookies = httpx.Cookies()
-    cookies.set("MoodleSession", cookie, domain=base.host, path="/")
-    attempt_timeout = min(float(settings.request_timeout_seconds), 8.0)
-    response: httpx.Response | None = None
-    active = cookie
-    last_exc: httpx.RequestError | None = None
-    async with httpx.AsyncClient(
-        cookies=cookies,
-        verify=settings.ssl_verify,
-        proxy=settings.moodle_proxy_url.get_secret_value() if settings.moodle_proxy_url else None,
-        timeout=attempt_timeout,
-        follow_redirects=True,
-        headers={
-            "User-Agent": _VERIFY_USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        },
-    ) as client:
-        for attempt in range(2):
-            try:
-                response = await client.get(f"{settings.moodle_base_url}/my/")
-            except httpx.RequestError as exc:
-                last_exc = exc
-                logger.warning(
-                    "Moodle verify request failed (attempt %d/2): %s",
-                    attempt + 1,
-                    type(exc).__name__,
-                )
-                if attempt == 0:
-                    await asyncio.sleep(0.3)
-                    continue
-                raise HTTPException(503, "Moodle temporarily unavailable") from None
-            if len(response.content) > _MAX_MOODLE_HTML_BYTES:
-                raise HTTPException(502, "Unexpected Moodle response")
-            if response.status_code >= 500:
-                logger.warning(
-                    "Moodle verify returned HTTP %d (attempt %d/2)",
-                    response.status_code,
-                    attempt + 1,
-                )
-                if attempt == 0:
-                    await asyncio.sleep(0.3)
-                    continue
-                raise HTTPException(503, "Moodle temporarily unavailable")
-            active = next(
-                (
-                    item.value for item in response.cookies.jar
-                    if item.name == "MoodleSession" and item.path == "/"
-                    and item.value and not item.is_expired()
-                ),
-                None,
-            ) or get_moodle_session_cookie(client.cookies, settings.moodle_base_url) or cookie
-            break
-    if response is None:
-        logger.warning("Moodle verify failed without response: %s", type(last_exc).__name__ if last_exc else "unknown")
-        raise HTTPException(503, "Moodle temporarily unavailable")
-    html = response.text
-    if (
-        not response.is_success
-        or is_login_page(html, str(response.url), settings.moodle_base_url)
-        or not extract_sesskey(html)
-    ):
-        raise HTTPException(422, "Moodle sign-in required")
-    soup = BeautifulSoup(html, "html.parser")
-    for script in soup.find_all("script", src=False):
-        source = script.get_text()
-        match = re.search(r"\bM\.cfg\s*=\s*(?=\{)", source)
-        if match:
-            try:
-                config, _ = json.JSONDecoder().raw_decode(source, match.end())
-            except ValueError:
-                continue
-            user_id = config.get("userId")
-            if type(user_id) is int and 0 < user_id < 2**63:
-                return user_id, active
-    raise HTTPException(422, "Moodle account could not be verified")
 
 
 async def delete_pairing_message(settings: Settings, telegram_user_id: int, message_id: int) -> None:
@@ -384,7 +300,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     api = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     api.add_middleware(_RequestBodyLimit)
-    verify_semaphore = asyncio.Semaphore(10)
 
     @api.middleware("http")
     async def security_and_limits_middleware(request: Request, call_next):
@@ -855,7 +770,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-store"},
         )
 
-    async def persist(payload: SessionUpdate, authorization: str, pairing: bool) -> str | None:
+    async def authorize_device(
+        session: AsyncSession, authorization: str, *, pairing: bool = False
+    ) -> tuple[MoodleDeviceModel, str]:
         match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", authorization)
         if not match:
             raise HTTPException(401, "Invalid device authorization")
@@ -868,96 +785,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ):
             raise HTTPException(429, "Too many requests")
         key = MoodleDeviceModel.pairing_hash if pairing else MoodleDeviceModel.device_hash
-        async with factory() as session:
-            device = await session.scalar(select(MoodleDeviceModel).where(key == digest))
-            revoked = (
-                await session.get(RevokedBotUserModel, device.telegram_user_id) is not None
-                if device is not None
-                else False
-            )
-        if revoked:
-            raise HTTPException(403, "Bot access revoked")
-        now = datetime.now(timezone.utc)
-        if device is None or device.telegram_user_id == settings.telegram_chat_id or (
-            pairing and (device.pairing_expires_at is None or as_utc(device.pairing_expires_at) <= now)
-        ):
+        device = await session.scalar(
+            select(MoodleDeviceModel).where(key == digest).with_for_update()
+        )
+        if device is None or device.telegram_user_id == settings.telegram_chat_id:
             raise HTTPException(401, "Invalid or expired device authorization")
-        async with verify_semaphore:
-            try:
-                moodle_user_id, cookie = await verify_moodle_session(settings, payload.cookie.get_secret_value())
-            except HTTPException as exc:
-                logger.warning(
-                    "Device %s verify rejected (HTTP %d): %s",
-                    "pair" if pairing else "session",
-                    exc.status_code,
-                    exc.detail,
-                )
-                raise
+        if await session.get(RevokedBotUserModel, device.telegram_user_id) is not None:
+            raise HTTPException(403, "Bot access revoked")
+        return device, digest
+
+    def check_device_identity(device: MoodleDeviceModel, moodle_user_id: int) -> None:
         if device.moodle_user_id is not None and device.moodle_user_id != moodle_user_id:
-            logger.warning("Device %s rejected (HTTP 409): account mismatch", "pair" if pairing else "session")
             raise HTTPException(409, "Sign in to the originally paired Moodle account")
 
-        token = token_urlsafe(32) if pairing else None
-        pairing_message_id = device.pairing_message_id
-        session_was_expired = False
+    @api.post("/v1/pair")
+    async def pair(payload: DeviceIdentity, authorization: Annotated[str, Header()] = "") -> JSONResponse:
+        token = token_urlsafe(32)
         async with factory.begin() as session:
-            stmt = update(MoodleDeviceModel).where(key == digest)
-            if token is not None:
-                stmt = stmt.where(MoodleDeviceModel.pairing_expires_at > datetime.now(timezone.utc))
-                stmt = stmt.values(
-                    pairing_hash=None, pairing_expires_at=None, pairing_message_id=None,
-                    device_hash=device_digest(token), moodle_user_id=moodle_user_id,
+            device, digest = await authorize_device(session, authorization, pairing=True)
+            check_device_identity(device, payload.moodle_user_id)
+            result = await session.execute(
+                update(MoodleDeviceModel)
+                .where(
+                    MoodleDeviceModel.pairing_hash == digest,
+                    MoodleDeviceModel.pairing_expires_at > datetime.now(timezone.utc),
                 )
-            else:
-                stmt = stmt.values(device_hash=digest)
-            if (await session.execute(stmt)).rowcount != 1:
-                raise HTTPException(401, "Device authorization changed")
-            account = await session.get(
-                MoodleUserAccountModel,
-                device.telegram_user_id,
-                with_for_update=True,
+                .values(
+                    pairing_hash=None,
+                    pairing_expires_at=None,
+                    pairing_message_id=None,
+                    device_hash=device_digest(token),
+                    moodle_user_id=payload.moodle_user_id,
+                )
+                .execution_options(synchronize_session=False)
             )
-            encrypted = encrypt_cookie(settings, cookie)
+            if result.rowcount != 1:
+                raise HTTPException(401, "Invalid or expired device authorization")
+            account = await session.get(MoodleUserAccountModel, device.telegram_user_id)
             if account is None:
                 session.add(MoodleUserAccountModel(
                     telegram_user_id=device.telegram_user_id,
-                    encrypted_cookie=encrypted,
-                    expired_notified=False,
+                    encrypted_cookie="",
                 ))
             else:
-                session_was_expired = bool(account.expired_notified)
-                account.encrypted_cookie = encrypted
-                account.expired_notified = False
-                if pairing and device.moodle_user_id is None:
+                account.encrypted_cookie = ""
+                if device.moodle_user_id is None:
                     state = await session.get(PersonalSyncStateModel, device.telegram_user_id)
                     if state is not None:
                         await session.delete(state)
-        if pairing and pairing_message_id is not None:
-            await delete_pairing_message(settings, device.telegram_user_id, pairing_message_id)
-        if not pairing and session_was_expired:
-            user_prefs = await load_user_preferences(
-                settings, factory, device.telegram_user_id
-            )
-            await send_telegram_bot_message(
-                settings,
-                device.telegram_user_id,
-                t("session_restored_auto", user_prefs.language),
-            )
-        logger.info(
-            "Device %s succeeded (moodle_user_id=%s)",
-            "pairing" if pairing else "session refresh",
-            moodle_user_id,
-        )
-        return token
 
-    @api.post("/v1/pair")
-    async def pair(payload: SessionUpdate, authorization: Annotated[str, Header()] = "") -> JSONResponse:
-        token = await persist(payload, authorization, pairing=True)
+        if device.pairing_message_id is not None:
+            await delete_pairing_message(settings, device.telegram_user_id, device.pairing_message_id)
         return JSONResponse({"device_token": token}, headers={"Cache-Control": "no-store"})
 
     @api.post("/v1/session", status_code=204)
     async def refresh(payload: SessionUpdate, authorization: Annotated[str, Header()] = "") -> Response:
-        await persist(payload, authorization, pairing=False)
+        async with factory() as session:
+            device, _ = await authorize_device(session, authorization)
+            if payload.moodle_user_id is not None:
+                check_device_identity(device, payload.moodle_user_id)
         return Response(status_code=204)
 
     @api.post("/v1/snapshot")
@@ -965,54 +851,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload: DeviceSnapshotPayload,
         authorization: Annotated[str, Header()] = "",
     ) -> JSONResponse:
-        match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", authorization)
-        if not match:
-            raise HTTPException(401, "Invalid device authorization")
-        digest = device_digest(match.group(1))
-        if not await rate_store.allow_sliding_window(
-            "api_token",
-            digest,
-            limit=_RATE_LIMIT_MAX_TOKEN_REQUESTS,
-            window_seconds=_RATE_LIMIT_WINDOW_SECONDS,
-        ):
-            raise HTTPException(429, "Too many requests")
-        async with factory() as session:
-            device = await session.scalar(
-                select(MoodleDeviceModel).where(MoodleDeviceModel.device_hash == digest)
-            )
-            revoked = (
-                await session.get(RevokedBotUserModel, device.telegram_user_id) is not None
-                if device is not None
-                else False
-            )
-        if revoked:
-            raise HTTPException(403, "Bot access revoked")
-        if device is None or device.telegram_user_id == settings.telegram_chat_id:
-            raise HTTPException(401, "Invalid or expired device authorization")
-        if (
-            payload.moodle_user_id is not None
-            and device.moodle_user_id is not None
-            and payload.moodle_user_id != device.moodle_user_id
-        ):
-            raise HTTPException(409, "Sign in to the originally paired Moodle account")
-
         snap = payload.snapshot
-        now = datetime.now(timezone.utc)
-        grades_map = {
-            grade.id: [grade.grade_formatted, grade.feedback or ""]
-            for grade in snap.grades
-        }
-        assignments_map = {
-            item.id: [item.due_at.isoformat() if item.due_at else None, item.submitted]
-            for item in snap.assignments
-        }
-        outbound_messages: list[str] = []
-
         async with factory.begin() as session:
-            account = await session.get(
-                MoodleUserAccountModel, device.telegram_user_id, with_for_update=True
+            device, digest = await authorize_device(session, authorization)
+            check_device_identity(device, payload.moodle_user_id)
+            result = await session.execute(
+                update(MoodleDeviceModel)
+                .where(MoodleDeviceModel.device_hash == digest)
+                .values(moodle_user_id=payload.moodle_user_id, snapshot_json=snap.model_dump_json())
             )
+            if result.rowcount != 1:
+                raise HTTPException(401, "Device authorization changed")
+            account = await session.get(MoodleUserAccountModel, device.telegram_user_id)
+            restored = bool(account and account.expired_notified)
             if account is not None:
+                account.encrypted_cookie = ""
                 account.expired_notified = False
                 if snap.user_fullname:
                     account.user_fullname = snap.user_fullname[:255]
@@ -1020,85 +873,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     account.user_group = snap.user_group[:64]
                 if snap.user_barcode:
                     account.user_barcode = snap.user_barcode[:64]
-            state = await session.get(
-                PersonalSyncStateModel, device.telegram_user_id, with_for_update=True
+
+        if restored:
+            prefs = await load_user_preferences(settings, factory, device.telegram_user_id)
+            await send_telegram_bot_message(
+                settings, device.telegram_user_id, t("session_restored_auto", prefs.language)
             )
-            if state is None:
-                session.add(
-                    PersonalSyncStateModel(
-                        telegram_user_id=device.telegram_user_id,
-                        grades_json=json.dumps(grades_map, ensure_ascii=False),
-                        assignments_json=json.dumps(assignments_map, ensure_ascii=False),
-                        last_checked_at=now,
-                    )
-                )
-            else:
-                from app.notifications.formatter import (
-                    format_grade_notification,
-                    format_new_assignment,
-                )
-
-                prev_grades = json.loads(state.grades_json or "{}")
-                prev_assignments = json.loads(state.assignments_json or "{}")
-                prefs = await load_user_preferences(
-                    settings, factory, device.telegram_user_id
-                )
-                for grade in snap.grades:
-                    if prefs.is_course_muted(grade.course_id):
-                        continue
-                    prev = prev_grades.get(grade.id)
-                    if prev is None and prefs.notify_grades:
-                        outbound_messages.append(
-                            format_grade_notification(grade, is_update=False, lang=prefs.language)
-                        )
-                    elif prev is not None and prev[0] != grade.grade_formatted and prefs.notify_grades:
-                        outbound_messages.append(
-                            format_grade_notification(
-                                grade,
-                                is_update=True,
-                                previous_grade=str(prev[0]),
-                                lang=prefs.language,
-                            )
-                        )
-                for item in snap.assignments:
-                    if prefs.is_course_muted(item.course_id) or not prefs.notify_assignments:
-                        continue
-                    if item.id not in prev_assignments:
-                        outbound_messages.append(
-                            format_new_assignment(
-                                item, settings.tz_info, lang=prefs.language
-                            )
-                        )
-                state.grades_json = json.dumps(grades_map, ensure_ascii=False)
-                state.assignments_json = json.dumps(assignments_map, ensure_ascii=False)
-                state.last_checked_at = now
-
-        for msg_text in outbound_messages[:15]:
-            await send_telegram_bot_message(settings, device.telegram_user_id, msg_text)
-            await asyncio.sleep(0.04)
-
-        if redis_client is not None:
-            from hashlib import sha256
-
-            db_scope = sha256(settings.database_url.encode("utf-8")).hexdigest()[:12]
-            await redis_client.set(
-                f"moodle:device_snapshot:{db_scope}:{device.telegram_user_id}",
-                snap.model_dump_json(),
-                ex=7 * 86400,
-            )
-
         logger.info(
             "Device snapshot ingested (telegram_user_id=%s, courses=%d, assignments=%d)",
-            device.telegram_user_id,
-            len(snap.courses),
-            len(snap.assignments),
+            device.telegram_user_id, len(snap.courses), len(snap.assignments),
         )
         return JSONResponse(
-            {
-                "ok": True,
-                "courses": len(snap.courses),
-                "assignments": len(snap.assignments),
-            },
+            {"ok": True, "courses": len(snap.courses), "assignments": len(snap.assignments)},
             headers={"Cache-Control": "no-store"},
         )
 

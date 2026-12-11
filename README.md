@@ -145,6 +145,13 @@ The bot supports multiple users in private chats. Each user connects their own M
 grade, and deadline requests to that Telegram user. `/disconnect` deletes the stored account.
 The bot keeps personal sessions active and saves cookie rotations sent by Moodle. If Moodle ends a personal session, its user can reconnect with `/connect`.
 
+For browser-based pairing, use `/connect_device` with the current extension. The extension verifies
+the Moodle account in the browser, sends its ID to `POST /v1/pair` and uploads the initial snapshot
+with the device token to `POST /v1/snapshot`. Bot commands and personal notifications for paired
+accounts read the latest snapshot from the shared database. The extension refreshes the snapshot
+every five minutes while the browser is running and signed in to Moodle. The bot and device API
+must use the same database.
+
 ### Personal device API
 
 On the bot server, use the same environment and persistent database for the bot and the device API.

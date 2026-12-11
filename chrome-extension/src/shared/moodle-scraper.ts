@@ -1,4 +1,5 @@
 import { MOODLE_DASHBOARD_URL, MOODLE_ORIGIN, REQUEST_TIMEOUT_MS } from "./constants.ts";
+import { extractMoodleConfig, isMoodleLoginPage } from "./moodle-parser.ts";
 
 export interface BrowserCourseDTO {
   id: number;
@@ -30,6 +31,9 @@ export interface BrowserGradeDTO {
   percentage: string | null;
   feedback: string | null;
   url: string;
+  attendance_percentage?: number | null;
+  attendance_marks?: Record<string, string>;
+  attendance_sessions?: Record<string, string>;
 }
 
 export interface BrowserLMSSnapshot {
@@ -39,11 +43,6 @@ export interface BrowserLMSSnapshot {
   courses: BrowserCourseDTO[];
   assignments: BrowserAssignmentDTO[];
   grades: BrowserGradeDTO[];
-}
-
-function extractSesskey(html: string): string | null {
-  const match = html.match(/"sesskey"\s*:\s*"([^"]+)"/) ?? html.match(/sesskey=([A-Za-z0-9_-]+)/);
-  return match?.[1] ?? null;
 }
 
 function extractFullname(html: string): string {
@@ -111,7 +110,12 @@ function parseGradebookRows(
 
     const gradeMatch = rowHtml.match(/class="[^"]*column-grade[^"]*"[^>]*>([\s\S]*?)<\/td>/i);
     const gradeFormatted = gradeMatch?.[1] ? stripHtml(gradeMatch[1]) : "";
-    if (!gradeFormatted || gradeFormatted === "-" || gradeFormatted === "–") continue;
+    const hrefMatch = nameMatch[1].match(/href="([^"]+)"/i);
+    const url = moodleUrl(hrefMatch?.[1] ?? "");
+    const moduleType = /\/mod\/attendance\/|attendance|посещ|қатысу/i.test(`${url} ${itemName}`)
+      ? "attendance"
+      : "mod";
+    if (moduleType !== "attendance" && (!gradeFormatted || /^[-–—]$/.test(gradeFormatted))) continue;
 
     const pctMatch = rowHtml.match(/class="[^"]*column-percentage[^"]*"[^>]*>([\s\S]*?)<\/td>/i);
     const percentage = pctMatch?.[1] ? stripHtml(pctMatch[1]) || null : null;
@@ -119,19 +123,15 @@ function parseGradebookRows(
     const fbMatch = rowHtml.match(/class="[^"]*column-feedback[^"]*"[^>]*>([\s\S]*?)<\/td>/i);
     const feedback = fbMatch?.[1] ? stripHtml(fbMatch[1]) || null : null;
 
-    const hrefMatch = nameMatch[1].match(/href="([^"]+)"/i);
-    const url = hrefMatch?.[1] ? hrefMatch[1].replace(/&amp;/g, "&") : "";
+    const rowId = rowMatch[0].match(/\bid="(?:gradeitem|row)[_-]?(\d+)"/i)?.[1];
     const idMatch = url.match(/[?&]id=(\d+)/);
-    const itemId = idMatch ? idMatch[1] : String(idx);
+    const itemId = rowId ?? (idMatch ? `url:${idMatch[1]}` : `item:${itemName}:${idx}`);
     idx += 1;
 
     const numMatch = gradeFormatted.replace(",", ".").match(/-?\d+(?:\.\d+)?/);
     const gradeRaw = numMatch ? Number(numMatch[0]) : null;
-    const lowerName = itemName.toLowerCase();
-    const moduleType =
-      lowerName.includes("attendance") || lowerName.includes("посещ")
-        ? "attendance"
-        : "mod";
+    const range = stripHtml(rowHtml.match(/class="[^"]*column-range[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "");
+    const maximum = range.match(/\d+(?:[.,]\d+)?/g)?.at(-1);
 
     grades.push({
       id: `${courseId}:${itemId}`,
@@ -141,7 +141,7 @@ function parseGradebookRows(
       module_type: moduleType,
       grade_raw: Number.isFinite(gradeRaw) ? gradeRaw : null,
       grade_formatted: gradeFormatted,
-      grade_max: 100,
+      grade_max: maximum ? Number(maximum.replace(",", ".")) : null,
       percentage,
       feedback,
       url,
@@ -150,47 +150,72 @@ function parseGradebookRows(
   return grades;
 }
 
-async function fetchCourseGrades(course: BrowserCourseDTO): Promise<BrowserGradeDTO[]> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+function moodleUrl(raw: string): string {
+  if (!raw) return "";
   try {
-    const resp = await fetch(
-      `${MOODLE_ORIGIN}/grade/report/user/index.php?id=${course.id}`,
-      {
-        method: "GET",
-        credentials: "include",
-        signal: controller.signal,
-      },
-    );
-    if (!resp.ok) return [];
-    const html = await resp.text();
-    return parseGradebookRows(html, course.id, course.name);
+    const url = new URL(raw.replace(/&amp;/g, "&"), MOODLE_ORIGIN);
+    return url.origin === MOODLE_ORIGIN ? url.href : "";
   } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
+    return "";
   }
 }
 
-export async function collectBrowserMoodleSnapshot(): Promise<BrowserLMSSnapshot | null> {
+async function fetchMoodlePage(url: string, userId: number): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  let html = "";
   try {
-    const resp = await fetch(MOODLE_DASHBOARD_URL, {
-      method: "GET",
-      credentials: "include",
-      signal: controller.signal,
-    });
+    const resp = await fetch(url, { credentials: "include", signal: controller.signal });
     if (!resp.ok) return null;
-    html = await resp.text();
+    const html = await resp.text();
+    return !isMoodleLoginPage(html, resp.url) && extractMoodleConfig(html)?.userId === userId
+      ? html
+      : null;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
 
-  const sesskey = extractSesskey(html);
+async function enrichAttendance(grade: BrowserGradeDTO, userId: number): Promise<void> {
+  if (grade.module_type !== "attendance" || !grade.url) return;
+  const url = new URL(grade.url);
+  if (url.pathname !== "/mod/attendance/view.php" || !url.searchParams.has("id")) return;
+  url.searchParams.set("view", "5");
+  const html = await fetchMoodlePage(url.href, userId);
+  if (!html) return;
+  const tables = Array.from(html.matchAll(/<table\b([^>]*)>([\s\S]*?)<\/table>/gi));
+  const report = tables.find(([, , table]) => /class="[^"]*\bstatuscol\b/.test(table ?? ""));
+  if (!report?.[2]) return;
+
+  const marks: Record<string, string> = {};
+  const sessions: Record<string, string> = {};
+  const occurrences = new Map<string, number>();
+  for (const [, row = ""] of report[2].matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const cell = (name: string) => row.match(new RegExp(`<td[^>]*class="[^"]*\\b${name}\\b[^"]*"[^>]*>([\\s\\S]*?)<\\/td>`, "i"))?.[1] ?? "";
+    const date = stripHtml(cell("datecol"));
+    const label = stripHtml(cell("statuscol").replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, "")).slice(0, 80);
+    if (!date || !label || /^[?\-–—]$/.test(label) || cell("pointscol").includes("?")) continue;
+    const description = stripHtml(cell("desccol")).slice(0, 240);
+    const key = JSON.stringify([date, description]);
+    const occurrence = (occurrences.get(key) ?? 0) + 1;
+    occurrences.set(key, occurrence);
+    const sessionId = `${key}:${occurrence}`;
+    marks[sessionId] = label;
+    if (description) sessions[sessionId] = description;
+  }
+  grade.attendance_marks = marks;
+  grade.attendance_sessions = sessions;
+
+  const summary = tables.find(([, attrs]) => /\battlist\b/.test(attrs ?? ""))?.[2];
+  const percentage = stripHtml(summary ?? "").match(/(\d+(?:[.,]\d+)?)\s*%/)?.[1];
+  if (percentage) grade.attendance_percentage = Number(percentage.replace(",", "."));
+}
+
+export async function collectBrowserMoodleSnapshot(userId: number): Promise<BrowserLMSSnapshot | null> {
+  const html = await fetchMoodlePage(MOODLE_DASHBOARD_URL, userId);
+  if (!html) return null;
+  const sesskey = extractMoodleConfig(html)?.sesskey;
   if (!sesskey) return null;
 
   const user_fullname = extractFullname(html);
@@ -203,13 +228,14 @@ export async function collectBrowserMoodleSnapshot(): Promise<BrowserLMSSnapshot
     sort: "fullname",
   });
 
-  const courses: BrowserCourseDTO[] = (coursesData?.courses ?? [])
+  if (!coursesData?.courses) return null;
+  const courses: BrowserCourseDTO[] = coursesData.courses
     .filter((c) => typeof c.id === "number" && c.fullname)
     .map((c) => ({
       id: Number(c.id),
       name: String(c.fullname),
       short_name: String(c.shortname ?? ""),
-      url: String(c.viewurl ?? `${MOODLE_ORIGIN}/course/view.php?id=${c.id}`),
+      url: moodleUrl(c.viewurl ?? `/course/view.php?id=${c.id}`),
     }));
 
   const nowEpoch = Math.floor(Date.now() / 1000);
@@ -229,7 +255,8 @@ export async function collectBrowserMoodleSnapshot(): Promise<BrowserLMSSnapshot
     limitnum: 50,
   });
 
-  const assignments: BrowserAssignmentDTO[] = (eventsData?.events ?? [])
+  if (!eventsData?.events) return null;
+  const assignments: BrowserAssignmentDTO[] = eventsData.events
     .filter((ev) => ev.name && ev.course?.id)
     .map((ev) => ({
       id: `${ev.modulename ?? "assign"}:${ev.instance ?? ev.id ?? 0}`,
@@ -237,15 +264,21 @@ export async function collectBrowserMoodleSnapshot(): Promise<BrowserLMSSnapshot
       course_name: String(ev.course?.fullname ?? ""),
       module_type: String(ev.modulename ?? "assign"),
       title: String(ev.name),
-      url: String(ev.url ?? ""),
+      url: moodleUrl(ev.url ?? ""),
       due_at: typeof ev.timesort === "number" ? new Date(ev.timesort * 1000).toISOString() : null,
       submitted: false,
     }));
 
   const grades: BrowserGradeDTO[] = [];
-  for (const course of courses.slice(0, 15)) {
-    const courseGrades = await fetchCourseGrades(course);
-    grades.push(...courseGrades);
+  for (let offset = 0; offset < courses.length; offset += 5) {
+    const batch = await Promise.all(courses.slice(offset, offset + 5).map(async (course) => {
+      const html = await fetchMoodlePage(`${MOODLE_ORIGIN}/grade/report/user/index.php?id=${course.id}`, userId);
+      if (!html) return [];
+      const items = parseGradebookRows(html, course.id, course.name);
+      await Promise.all(items.map((grade) => enrichAttendance(grade, userId)));
+      return items;
+    }));
+    grades.push(...batch.flat());
   }
 
   return {

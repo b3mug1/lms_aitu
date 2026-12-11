@@ -31,6 +31,7 @@ from app.core.user_sessions import (
 )
 from app.lms.base import AssignmentDTO, CourseDTO, GradeDTO, LMSAuthError, LMSSnapshot
 from app.notifications.service import SyncService
+from app.storage.models import MoodleDeviceModel
 
 
 class RecordingTelegramSession(BaseSession):
@@ -125,6 +126,57 @@ def _make_private_callback_update(update_id: int, user_id: int, data: str) -> Up
             ),
         ),
     )
+
+
+@pytest.mark.asyncio
+async def test_paired_bot_commands_use_saved_snapshot(sample_settings, db_session_factory, monkeypatch):
+    settings = sample_settings.model_copy(update={
+        "moodle_cookie_encryption_key": SecretStr(Fernet.generate_key().decode()),
+    })
+
+    def reject_moodle(*args, **kwargs):
+        pytest.fail("Paired bot commands must not use the server-side Moodle client")
+
+    monkeypatch.setattr("app.bot.handlers.AutoMoodleClient", reject_moodle)
+    tg_session = RecordingTelegramSession()
+    bot = Bot(token=settings.telegram_bot_token.get_secret_value(), session=tg_session)
+    dp = Dispatcher()
+    dp.include_router(create_bot_router(settings, db_session_factory, AsyncMock()))
+    user_id = 10123
+    snapshot = LMSSnapshot(
+        fetched_at=datetime.now(timezone.utc),
+        mode="browser_extension",
+        courses=[CourseDTO(id=17, name="Browser Calculus")],
+        assignments=[AssignmentDTO(
+            id="assign:15", course_id=17, title="Browser Worksheet",
+            due_at=datetime.now(timezone.utc) + timedelta(hours=3),
+        )],
+        grades=[GradeDTO(id="17:exam", course_id=17, item_name="Browser Exam", grade_formatted="95")],
+    )
+    async with db_session_factory.begin() as session:
+        session.add(MoodleDeviceModel(telegram_user_id=user_id, device_hash="device", moodle_user_id=11))
+
+    try:
+        await dp.feed_update(bot, _make_private_msg_update(1, user_id, "/grades"))
+        assert "Проверить сейчас" in tg_session.sent_texts[-1][1]
+
+        async with db_session_factory.begin() as session:
+            device = await session.get(MoodleDeviceModel, user_id)
+            device.snapshot_json = snapshot.model_dump_json()
+
+        await dp.feed_update(bot, _make_private_msg_update(2, user_id, "/courses"))
+        assert any(
+            "Browser Calculus" in button.text
+            for row in tg_session.sent_markups[-1].inline_keyboard for button in row
+        )
+        for update_id, command, expected in [
+            (3, "/deadlines", "Browser Worksheet"),
+            (4, "/grades recent", "Browser Exam"),
+        ]:
+            await dp.feed_update(bot, _make_private_msg_update(update_id, user_id, command))
+            assert expected in tg_session.sent_texts[-1][1]
+    finally:
+        await bot.session.close()
 
 
 @pytest.mark.asyncio

@@ -37,7 +37,12 @@ from app.notifications.formatter import (
     format_new_assignment,
     split_telegram_message,
 )
-from app.storage.models import MoodleUserAccountModel, PersonalSyncStateModel, RevokedBotUserModel
+from app.storage.models import (
+    MoodleDeviceModel,
+    MoodleUserAccountModel,
+    PersonalSyncStateModel,
+    RevokedBotUserModel,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +60,7 @@ class _AccountFetchTarget:
 @dataclass(slots=True)
 class _FetchOutcome:
     user_id: int
-    cookie: str
+    cookie: str | None = None
     skipped: bool = False
     snapshot: LMSSnapshot | None = None
     rotated_cookie: str | None = None
@@ -177,25 +182,26 @@ async def _apply_fetched_outcome(
 
         if outcome.error is not None:
             raise outcome.error
-        snapshot = outcome.snapshot
-        assert snapshot is not None
-
-        effective_cookie = outcome.rotated_cookie or outcome.cookie
-        set_cached_snapshot(settings.database_url, user_id, effective_cookie, snapshot)
-
         now = datetime.now(timezone.utc)
-        grades = {
-            grade.id: [grade.grade_formatted, grade.feedback or ""]
-            for grade in snapshot.grades
-        }
-        assignments = {
-            item.id: [item.due_at.isoformat() if item.due_at else None, item.submitted]
-            for item in snapshot.assignments
-        }
-
         async with session_factory() as session:
+            device = await session.get(MoodleDeviceModel, user_id, with_for_update=True)
+            paired = device is not None and device.device_hash is not None
+            if outcome.cookie is None:
+                if not paired or device.snapshot_json is None:
+                    return False, sent_total, False
+                snapshot = LMSSnapshot.model_validate_json(device.snapshot_json)
+            else:
+                if paired:
+                    return False, sent_total, False
+                snapshot = outcome.snapshot
+                assert snapshot is not None
+                effective_cookie = outcome.rotated_cookie or outcome.cookie
+                set_cached_snapshot(settings.database_url, user_id, effective_cookie, snapshot)
+
             account = await session.get(MoodleUserAccountModel, user_id)
-            if account is not None:
+            if account is None:
+                return False, sent_total, False
+            if outcome.cookie is not None:
                 if outcome.rotated_cookie and outcome.rotated_cookie != outcome.cookie:
                     account.encrypted_cookie = encrypt_cookie(settings, outcome.rotated_cookie)
                 if account.expired_notified:
@@ -206,6 +212,14 @@ async def _apply_fetched_outcome(
                     account.user_group = snapshot.user_group
                 if snapshot.user_barcode:
                     account.user_barcode = snapshot.user_barcode
+            grades = {
+                grade.id: [grade.grade_formatted, grade.feedback or ""]
+                for grade in snapshot.grades
+            }
+            assignments = {
+                item.id: [item.due_at.isoformat() if item.due_at else None, item.submitted]
+                for item in snapshot.assignments
+            }
             state = await session.get(
                 PersonalSyncStateModel, user_id, with_for_update=True
             )
@@ -377,7 +391,7 @@ async def sync_personal_accounts(
     *,
     synced_ids_out: set[int] | None = None,
 ) -> dict[str, int]:
-    """Fetch student snapshots concurrently, then persist diffs and notify sequentially."""
+    """Process extension snapshots and fetch snapshots for manual-cookie accounts."""
     result = {"accounts": 0, "updated": 0, "sent": 0, "failed": 0}
     if settings.moodle_cookie_encryption_key is None:
         return result
@@ -386,7 +400,11 @@ async def sync_personal_accounts(
         rows = list(
             (
                 await session.execute(
-                    select(MoodleUserAccountModel)
+                    select(MoodleUserAccountModel, MoodleDeviceModel.device_hash)
+                    .outerjoin(
+                        MoodleDeviceModel,
+                        MoodleDeviceModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
+                    )
                     .outerjoin(
                         PersonalSyncStateModel,
                         PersonalSyncStateModel.telegram_user_id == MoodleUserAccountModel.telegram_user_id,
@@ -399,18 +417,22 @@ async def sync_personal_accounts(
                     )
                     .order_by(PersonalSyncStateModel.last_checked_at.asc().nullsfirst())
                 )
-            ).scalars().all()
+            ).all()
         )
     result["accounts"] = len(rows)
     if not rows:
         return result
 
-    account_ids = [acc.telegram_user_id for acc in rows]
+    account_ids = [acc.telegram_user_id for acc, _ in rows]
     prefs_map = await load_preferences_map(settings, session_factory, account_ids)
     fallback_prefs = default_preferences(settings)
 
     targets: list[_AccountFetchTarget] = []
-    for acc in rows:
+    outcomes: list[_FetchOutcome] = []
+    for acc, device_hash in rows:
+        if device_hash is not None:
+            outcomes.append(_FetchOutcome(user_id=acc.telegram_user_id))
+            continue
         try:
             cookie = decrypt_cookie(settings, acc.encrypted_cookie)
         except UserSessionError as exc:
@@ -429,30 +451,25 @@ async def sync_personal_accounts(
             )
         )
 
-    if not targets:
-        return result
-
-    semaphore = asyncio.Semaphore(_PERSONAL_SYNC_CONCURRENCY)
-    deadline = monotonic() + _PERSONAL_SYNC_BUDGET_SECONDS
-    shared_transport = create_shared_transport(
-        settings.ssl_verify,
-        proxy_url=settings.moodle_proxy_url.get_secret_value() if settings.moodle_proxy_url else None,
-    )
-    try:
-        outcomes = await asyncio.gather(
-            *(
-                _fetch_account_snapshot(
-                    settings,
-                    target,
-                    semaphore=semaphore,
-                    http_transport=shared_transport,
-                    deadline_mono=deadline,
+    if targets:
+        semaphore = asyncio.Semaphore(_PERSONAL_SYNC_CONCURRENCY)
+        deadline = monotonic() + _PERSONAL_SYNC_BUDGET_SECONDS
+        async with create_shared_transport(
+            settings.ssl_verify,
+            proxy_url=settings.moodle_proxy_url.get_secret_value() if settings.moodle_proxy_url else None,
+        ) as shared_transport:
+            outcomes.extend(await asyncio.gather(
+                *(
+                    _fetch_account_snapshot(
+                        settings,
+                        target,
+                        semaphore=semaphore,
+                        http_transport=shared_transport,
+                        deadline_mono=deadline,
+                    )
+                    for target in targets
                 )
-                for target in targets
-            )
-        )
-    finally:
-        await shared_transport.aclose()
+            ))
 
     for outcome in outcomes:
         if outcome.skipped:
