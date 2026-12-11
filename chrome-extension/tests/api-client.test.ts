@@ -32,6 +32,7 @@ test("createDeviceApiClient sends exact Authorization header and JSON body to /v
   await client.pushSession(token, 9012);
   const snapshot = {
     fetched_at: "2026-12-11T00:00:00Z", mode: "browser_extension", user_fullname: "",
+    user_group: "", user_barcode: "",
     courses: [], assignments: [], grades: [],
   };
   await client.pushSnapshot(token, 9012, snapshot);

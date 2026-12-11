@@ -16,28 +16,28 @@
             <p class="brand-host">lms.astanait.edu.kz</p>
           </div>
         </div>
-        <span id="status-badge" class="badge badge-neutral">Загрузка…</span>
+        <span id="status-badge" class="badge badge-neutral" data-i18n="loading">Загрузка…</span>
       </header>
 
       <section id="banner" class="alert hidden" role="status" aria-live="polite"></section>
 
       <!-- View 1: Disconnected landing -->
       <section id="view-welcome" class="card hidden">
-        <h2 class="card-title">Синхронизация данных Moodle</h2>
-        <p class="muted">
+        <h2 class="card-title" data-i18n="welcomeTitle">Синхронизация данных Moodle</h2>
+        <p class="muted" data-i18n="welcomeDescription">
           Расширение передаёт данные Moodle боту, чтобы вы получали в Telegram уведомления
           о дедлайнах, оценках и посещаемости.
         </p>
 
         <ol class="steps-mini">
-          <li>Войдите в Moodle в этом браузере (через Microsoft SSO).</li>
-          <li>Получите одноразовый код командой <code>/connect_device</code> в личном чате с ботом.</li>
-          <li>Введите код в расширении — токен останется в этом браузере.</li>
+          <li data-i18n="stepSignIn">Войдите в Moodle в этом браузере (через Microsoft SSO).</li>
+          <li data-i18n="stepGetCode">Получите одноразовый код командой <code>/connect_device</code> в личном чате с ботом.</li>
+          <li data-i18n="stepEnterCode">Введите код в расширении — токен останется в этом браузере.</li>
         </ol>
 
         <div class="actions-stack">
           <button id="btn-start-connect" type="button" class="btn btn-primary">
-            Подключить Moodle
+            <span data-i18n="connectMoodle">Подключить Moodle</span>
           </button>
           <a
             class="btn btn-secondary"
@@ -45,7 +45,7 @@
             target="_blank"
             rel="noopener noreferrer"
           >
-            Открыть Moodle
+            <span data-i18n="openMoodle">Открыть Moodle</span>
           </a>
         </div>
       </section>
@@ -53,24 +53,24 @@
       <!-- View 2: Pairing form -->
       <section id="view-pair" class="card hidden">
         <div class="card-head-row">
-          <h2 class="card-title">Привязка устройства</h2>
-          <button id="btn-back-welcome" type="button" class="btn-link">Назад</button>
+          <h2 class="card-title" data-i18n="pairTitle">Привязка устройства</h2>
+          <button id="btn-back-welcome" type="button" class="btn-link" data-i18n="back">Назад</button>
         </div>
 
         <div id="moodle-precheck" class="precheck precheck-neutral">
-          Проверяем, выполнен ли вход в Moodle…
+          <span data-i18n="precheckPending">Проверяем, выполнен ли вход в Moodle…</span>
         </div>
 
         <div class="instruction-box">
-          <p><strong>Как получить код:</strong></p>
-          <p>
+          <p><strong data-i18n="getCodeTitle">Как получить код:</strong></p>
+          <p id="pair-instructions">
             Откройте личный чат с Telegram-ботом и отправьте команду
             <code>/connect_device</code>. Бот выдаст одноразовый код, действующий 15 минут.
           </p>
         </div>
 
         <form id="pair-form" class="form-stack" novalidate>
-          <label class="field-label" for="pairing-code-input">Одноразовый код из бота</label>
+          <label class="field-label" for="pairing-code-input" data-i18n="pairCodeLabel">Одноразовый код из бота</label>
           <input
             id="pairing-code-input"
             class="text-input mono"
@@ -78,14 +78,15 @@
             autocomplete="off"
             spellcheck="false"
             placeholder="Вставьте код из /connect_device"
+            data-i18n-placeholder="pairCodePlaceholder"
             required
           />
           <div class="actions-row">
             <button id="btn-submit-pair" type="submit" class="btn btn-primary">
-              Связать с ботом
+              <span data-i18n="linkBot">Связать с ботом</span>
             </button>
             <button id="btn-recheck-moodle" type="button" class="btn btn-secondary">
-              Проверить вход
+              <span data-i18n="checkSignIn">Проверить вход</span>
             </button>
           </div>
         </form>
@@ -95,33 +96,33 @@
       <section id="view-status" class="card hidden">
         <div class="status-header">
           <div>
-            <h2 id="status-headline" class="card-title">Moodle подключён</h2>
-            <p id="status-subline" class="muted">Фоновая проверка каждые 5 минут</p>
+            <h2 id="status-headline" class="card-title" data-i18n="synchronized">Moodle подключён</h2>
+            <p id="status-subline" class="muted" data-i18n="autoSync">Фоновая проверка каждые 5 минут</p>
           </div>
         </div>
 
         <dl class="meta-grid">
           <div class="meta-row">
-            <dt>Привязанный Moodle ID</dt>
+            <dt data-i18n="pairedId">Привязанный Moodle ID</dt>
             <dd id="meta-paired-id" class="mono">—</dd>
           </div>
           <div id="meta-active-row" class="meta-row hidden">
-            <dt>Активный Moodle ID</dt>
+            <dt data-i18n="activeId">Активный Moodle ID</dt>
             <dd id="meta-active-id" class="mono text-danger">—</dd>
           </div>
           <div class="meta-row">
-            <dt>Последняя проверка</dt>
+            <dt data-i18n="lastCheck">Последняя проверка</dt>
             <dd id="meta-last-checked">—</dd>
           </div>
           <div class="meta-row">
-            <dt>Последняя передача боту</dt>
+            <dt data-i18n="lastSync">Последняя передача боту</dt>
             <dd id="meta-last-synced">—</dd>
           </div>
         </dl>
 
         <div id="error-panel" class="error-panel hidden" role="alert">
           <div class="error-panel-head">
-            <span class="error-title">Подробности ошибки</span>
+            <span class="error-title" data-i18n="errorDetails">Подробности ошибки</span>
             <span id="error-code-pill" class="code-pill hidden"></span>
           </div>
           <p id="error-detail-text" class="error-text"></p>
@@ -129,7 +130,7 @@
 
         <div class="actions-row">
           <button id="btn-check-now" type="button" class="btn btn-primary">
-            Проверить сейчас
+            <span data-i18n="checkNow">Проверить сейчас</span>
           </button>
           <a
             class="btn btn-secondary"
@@ -137,37 +138,37 @@
             target="_blank"
             rel="noopener noreferrer"
           >
-            Открыть Moodle
+            <span data-i18n="openMoodle">Открыть Moodle</span>
           </a>
         </div>
 
         <div class="divider"></div>
 
         <div class="disconnect-box">
-          <p class="disconnect-note">
+          <p id="disconnect-note" class="disconnect-note">
             Отключение удалит локальный токен на этом устройстве, но
             <strong>не отзывает серверную привязку</strong>. Для полного отзыва отправьте
             <code>/disconnect</code> в личном чате с ботом.
           </p>
           <div id="disconnect-initial">
             <button id="btn-disconnect" type="button" class="btn btn-danger-outline">
-              Отключить на этом устройстве
+              <span data-i18n="disconnectDevice">Отключить на этом устройстве</span>
             </button>
           </div>
           <div id="disconnect-confirm" class="actions-row hidden">
             <button id="btn-disconnect-confirm" type="button" class="btn btn-danger">
-              Подтвердить отключение
+              <span data-i18n="confirmDisconnect">Подтвердить отключение</span>
             </button>
             <button id="btn-disconnect-cancel" type="button" class="btn btn-secondary">
-              Отмена
+              <span data-i18n="cancel">Отмена</span>
             </button>
           </div>
         </div>
       </section>
 
       <details class="privacy-footer">
-        <summary>Права доступа и приватность</summary>
-        <p>
+        <summary data-i18n="privacyTitle">Права доступа и приватность</summary>
+        <p id="privacy-copy">
           Расширение имеет доступ только к <code>lms.astanait.edu.kz</code> и
           <code>moodle-api.b3mug1.dev</code>. Бот получает идентификатор аккаунта, курсы,
           дедлайны, оценки и посещаемость. Cookie <code>MoodleSession</code> используется

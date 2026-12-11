@@ -18,6 +18,152 @@ function byId<T extends HTMLElement>(id: string): T {
 const statusBadge = byId<HTMLSpanElement>("status-badge");
 const banner = byId<HTMLElement>("banner");
 
+const locale =
+  typeof browser.i18n.getUILanguage === "function" &&
+  browser.i18n.getUILanguage().toLowerCase().startsWith("en")
+    ? "en"
+    : "ru";
+
+const copy = {
+  ru: {
+    loading: "Загрузка…", pairing: "Привязка…", tokenReset: "Токен сброшен",
+    notConnected: "Не подключено", connected: "Подключено", checking: "Проверка…",
+    loginNeeded: "Нужен вход", otherAccount: "Другой аккаунт", error: "Ошибка",
+    checkingNow: "Проверяем…", checkNow: "Проверить сейчас", connecting: "Подключаем…",
+    linkBot: "Связать с ботом", precheckPending: "Проверяем, выполнен ли вход в Moodle…",
+    precheckConfirmed: (id: number) => `Вход в Moodle подтверждён (userId: ${id}). Можно вводить код.`,
+    loginBeforeCode: "Войдите в Moodle в этом браузере перед отправкой кода.",
+    synchronized: "Сессия Moodle синхронизирована",
+    autoSync: "Автопроверка каждые 5 минут и при обновлении cookie",
+    checkingAccount: "Проверяем M.cfg.userId и статус сессии",
+    loginRequired: "Требуется вход в Moodle",
+    openAndLogin: "Откройте Moodle и войдите через Microsoft SSO",
+    accountMismatch: "Обнаружен другой аккаунт Moodle",
+    uploadPaused: "Отправка данных приостановлена для защиты аккаунта",
+    syncError: "Ошибка синхронизации",
+    pausedUntilFixed: "Автосинхронизация приостановлена до исправления",
+    retryScheduled: "Запланирована повторная попытка",
+    localDisconnected: "Локальный токен удалён с этого устройства. Чтобы отозвать серверную привязку и удалить данные в боте, отправьте /disconnect в личном чате с Telegram-ботом.",
+    statusCheckFailed: "Не удалось проверить статус Moodle.",
+    permissionDenied: "Разрешите передачу данных Moodle, чтобы подключить аккаунт.",
+    firefoxPermissionFailed: "Не удалось проверить разрешение Firefox на передачу данных Moodle.",
+    enterPairingCode: "Введите одноразовый код из команды /connect_device.",
+    connectionDenied: "Не удалось подключиться. Проверьте код и войдите в Moodle.",
+    networkFailed: "Не удалось связаться с сервером. Проверьте подключение к интернету.",
+    syncFailed: "Не удалось синхронизировать данные Moodle.",
+    welcomeTitle: "Синхронизация данных Moodle",
+    welcomeDescription: "Расширение передаёт данные Moodle боту, чтобы вы получали в Telegram уведомления о дедлайнах, оценках и посещаемости.",
+    stepSignIn: "Войдите в Moodle в этом браузере (через Microsoft SSO).",
+    stepGetCode: "Получите одноразовый код командой /connect_device в личном чате с ботом.",
+    stepEnterCode: "Введите код в расширении — токен останется в этом браузере.",
+    connectMoodle: "Подключить Moodle", openMoodle: "Открыть Moodle",
+    pairTitle: "Привязка устройства", back: "Назад",
+    getCodeTitle: "Как получить код:", pairCodeLabel: "Одноразовый код из бота",
+    pairCodePlaceholder: "Вставьте код из /connect_device",
+    checkSignIn: "Проверить вход", pairedId: "Привязанный Moodle ID",
+    activeId: "Активный Moodle ID", lastCheck: "Последняя проверка",
+    lastSync: "Последняя передача боту", errorDetails: "Подробности ошибки",
+    disconnectDevice: "Отключить на этом устройстве",
+    confirmDisconnect: "Подтвердить отключение", cancel: "Отмена",
+    privacyTitle: "Права доступа и приватность",
+  },
+  en: {
+    loading: "Loading…", pairing: "Connecting…", tokenReset: "Access revoked",
+    notConnected: "Not connected", connected: "Connected", checking: "Checking…",
+    loginNeeded: "Sign-in needed", otherAccount: "Different account", error: "Error",
+    checkingNow: "Checking…", checkNow: "Check now", connecting: "Connecting…",
+    linkBot: "Connect to bot", precheckPending: "Checking Moodle sign-in…",
+    precheckConfirmed: (id: number) => `Moodle sign-in confirmed (user ID: ${id}). Enter your code.`,
+    loginBeforeCode: "Sign in to Moodle in this browser before entering the code.",
+    synchronized: "Moodle session synced",
+    autoSync: "Checks every 5 minutes and when your session changes",
+    checkingAccount: "Checking the active Moodle account and session",
+    loginRequired: "Moodle sign-in required",
+    openAndLogin: "Open Moodle and sign in with Microsoft SSO",
+    accountMismatch: "Different Moodle account detected",
+    uploadPaused: "Data sync paused to protect your account",
+    syncError: "Sync error",
+    pausedUntilFixed: "Automatic sync is paused until this is fixed",
+    retryScheduled: "A retry is scheduled",
+    localDisconnected: "The token was removed from this device. To revoke the server connection and remove bot data, send /disconnect in your private chat with the Telegram bot.",
+    statusCheckFailed: "Could not check Moodle sign-in.",
+    permissionDenied: "Allow Moodle data access to connect your account.",
+    firefoxPermissionFailed: "Could not check Firefox permission to share Moodle data.",
+    enterPairingCode: "Enter the one-time code from /connect_device.",
+    connectionDenied: "Could not connect. Check the code and sign in to Moodle.",
+    networkFailed: "Could not reach the server. Check your internet connection.",
+    syncFailed: "Could not sync Moodle data.",
+    welcomeTitle: "Sync your Moodle data",
+    welcomeDescription: "The extension sends Moodle data to the bot so you can receive Telegram notifications about deadlines, grades, and attendance.",
+    stepSignIn: "Sign in to Moodle in this browser with Microsoft SSO.",
+    stepGetCode: "Get a one-time code by sending /connect_device in your private chat with the bot.",
+    stepEnterCode: "Enter the code here. Your device token stays in this browser.",
+    connectMoodle: "Connect Moodle", openMoodle: "Open Moodle",
+    pairTitle: "Connect this device", back: "Back",
+    getCodeTitle: "Get a one-time code:", pairCodeLabel: "One-time code from the bot",
+    pairCodePlaceholder: "Paste the code from /connect_device",
+    checkSignIn: "Check sign-in", pairedId: "Linked Moodle ID",
+    activeId: "Active Moodle ID", lastCheck: "Last checked",
+    lastSync: "Last sent to bot", errorDetails: "Error details",
+    disconnectDevice: "Disconnect this device",
+    confirmDisconnect: "Confirm disconnect", cancel: "Cancel",
+    privacyTitle: "Permissions and privacy",
+  },
+} as const;
+
+function t(key: keyof (typeof copy)["en"]): string {
+  return copy[locale][key] as string;
+}
+
+function localizedError(message: string, status: number | null): string {
+  if (locale !== "en") return message;
+  if (status === 413) return "The Moodle data snapshot is too large for the server.";
+  if (status === 401) return "The pairing code or device token is invalid or expired.";
+  if (status === 409) return "The active Moodle account differs from the account linked to this device.";
+  if (status === 429) return "Too many requests. Please try again shortly.";
+  if (status !== null && status >= 500) return "The server is temporarily unavailable. Please try again.";
+  if (/cookie.*не найдена|сначала войдите|требуется вход/i.test(message)) {
+    return "Sign in to Moodle in this browser, then try again.";
+  }
+  if (/таймаут|не удалось открыть страницу|временно недоступен/i.test(message)) {
+    return "Moodle could not be reached from this browser. Check your connection and try again.";
+  }
+  if (/активный аккаунт.*отличается/i.test(message)) {
+    return "The active Moodle account differs from the account linked to this device.";
+  }
+  return message;
+}
+
+function localizedPrecheckReason(reason: string | null): string {
+  if (locale !== "en" || !reason) return reason ?? t("loginBeforeCode");
+  if (/cookie.*не найдена/i.test(reason)) return "Moodle session cookie was not found. Sign in to Moodle in this browser.";
+  if (/временно недоступен|таймаут|не удалось открыть/i.test(reason)) return "Moodle could not be reached from this browser. Try again.";
+  if (/не удалось определить/i.test(reason)) return "Could not read the Moodle account ID from this page.";
+  return t("loginBeforeCode");
+}
+
+function localizeStaticContent(): void {
+  document.documentElement.lang = locale;
+  document.querySelectorAll<HTMLElement>("[data-i18n]").forEach((element) => {
+    const key = element.dataset.i18n;
+    if (key && key in copy.en) element.textContent = t(key as keyof (typeof copy)["en"]);
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-i18n-placeholder]").forEach((element) => {
+    const key = element.dataset.i18nPlaceholder;
+    if (key && key in copy.en) element.placeholder = t(key as keyof (typeof copy)["en"]);
+  });
+  if (locale === "en") {
+    byId<HTMLElement>("pair-instructions").innerHTML =
+      'Open your private chat with the Telegram bot and send <code>/connect_device</code>. The one-time code is valid for 15 minutes.';
+    byId<HTMLElement>("disconnect-note").innerHTML =
+      'Disconnecting removes the local token from this device but <strong>does not revoke the server connection</strong>. To fully disconnect, send <code>/disconnect</code> in your private chat with the bot.';
+    byId<HTMLElement>("privacy-copy").innerHTML =
+      'The extension only accesses <code>lms.astanait.edu.kz</code> and <code>moodle-api.b3mug1.dev</code>. The bot receives your Moodle account ID, courses, deadlines, grades, and attendance. Your Moodle session cookie stays in the browser.';
+  }
+}
+
+localizeStaticContent();
+
 const viewWelcome = byId<HTMLElement>("view-welcome");
 const viewPair = byId<HTMLElement>("view-pair");
 const viewStatus = byId<HTMLElement>("view-status");
@@ -66,7 +212,7 @@ function formatTimestamp(iso: string | null): string {
   if (Number.isNaN(date.getTime())) {
     return "—";
   }
-  return date.toLocaleString("ru-RU", {
+  return date.toLocaleString(locale === "en" ? "en-GB" : "ru-RU", {
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
@@ -92,13 +238,13 @@ function applyBadge(status: SyncStatus, connected: boolean): void {
   if (!connected) {
     if (status === "pairing") {
       statusBadge.classList.add("badge-warn");
-      statusBadge.textContent = "Привязка…";
+      statusBadge.textContent = t("pairing");
     } else if (status === "auth_revoked") {
       statusBadge.classList.add("badge-danger");
-      statusBadge.textContent = "Токен сброшен";
+      statusBadge.textContent = t("tokenReset");
     } else {
       statusBadge.classList.add("badge-neutral");
-      statusBadge.textContent = "Не подключено";
+      statusBadge.textContent = t("notConnected");
     }
     return;
   }
@@ -106,24 +252,24 @@ function applyBadge(status: SyncStatus, connected: boolean): void {
   switch (status) {
     case "connected":
       statusBadge.classList.add("badge-success");
-      statusBadge.textContent = "Подключено";
+      statusBadge.textContent = t("connected");
       break;
     case "checking":
     case "pairing":
       statusBadge.classList.add("badge-warn");
-      statusBadge.textContent = "Проверка…";
+      statusBadge.textContent = t("checking");
       break;
     case "needs_moodle_login":
       statusBadge.classList.add("badge-warn");
-      statusBadge.textContent = "Нужен вход";
+      statusBadge.textContent = t("loginNeeded");
       break;
     case "account_mismatch":
       statusBadge.classList.add("badge-danger");
-      statusBadge.textContent = "Другой аккаунт";
+      statusBadge.textContent = t("otherAccount");
       break;
     default:
       statusBadge.classList.add("badge-danger");
-      statusBadge.textContent = "Ошибка";
+      statusBadge.textContent = t("error");
       break;
   }
 }
@@ -136,25 +282,25 @@ function setBusyState(nextBusy: boolean): void {
   btnCheckNow.disabled = busy;
   btnDisconnect.disabled = busy;
   btnDisconnectConfirm.disabled = busy;
-  btnCheckNow.textContent = busy ? "Проверяем…" : "Проверить сейчас";
-  btnSubmitPair.textContent = busy ? "Подключаем…" : "Связать с ботом";
+  btnCheckNow.textContent = busy ? t("checkingNow") : t("checkNow");
+  btnSubmitPair.textContent = busy ? t("connecting") : t("linkBot");
 }
 
 function renderPrecheck(result: MoodleLoginCheckResult | null): void {
   moodlePrecheck.classList.remove("precheck-neutral", "precheck-ok", "precheck-warn");
   if (!result) {
     moodlePrecheck.classList.add("precheck-neutral");
-    moodlePrecheck.textContent = "Проверяем, выполнен ли вход в Moodle…";
+    moodlePrecheck.textContent = t("precheckPending");
     return;
   }
   if (result.authenticated && result.userId !== null) {
     moodlePrecheck.classList.add("precheck-ok");
-    moodlePrecheck.textContent = `Вход в Moodle подтверждён (userId: ${result.userId}). Можно вводить код.`;
+    moodlePrecheck.textContent = copy[locale].precheckConfirmed(result.userId);
     return;
   }
   moodlePrecheck.classList.add("precheck-warn");
   moodlePrecheck.textContent =
-    result.reason ?? "Войдите в Moodle в этом браузере перед отправкой кода.";
+    localizedPrecheckReason(result.reason);
 }
 
 function render(snapshot: ExtensionSnapshot): void {
@@ -172,26 +318,26 @@ function render(snapshot: ExtensionSnapshot): void {
 
     switch (syncState.status) {
       case "connected":
-        statusHeadline.textContent = "Сессия Moodle синхронизирована";
-        statusSubline.textContent = "Автопроверка каждые 5 минут и при обновлении cookie";
+        statusHeadline.textContent = t("synchronized");
+        statusSubline.textContent = t("autoSync");
         break;
       case "checking":
-        statusHeadline.textContent = "Выполняется проверка…";
-        statusSubline.textContent = "Проверяем M.cfg.userId и статус сессии";
+        statusHeadline.textContent = t("checkingNow");
+        statusSubline.textContent = t("checkingAccount");
         break;
       case "needs_moodle_login":
-        statusHeadline.textContent = "Требуется вход в Moodle";
-        statusSubline.textContent = "Откройте Moodle и войдите через Microsoft SSO";
+        statusHeadline.textContent = t("loginRequired");
+        statusSubline.textContent = t("openAndLogin");
         break;
       case "account_mismatch":
-        statusHeadline.textContent = "Обнаружен другой аккаунт Moodle";
-        statusSubline.textContent = "Отправка данных приостановлена для защиты аккаунта";
+        statusHeadline.textContent = t("accountMismatch");
+        statusSubline.textContent = t("uploadPaused");
         break;
       default:
-        statusHeadline.textContent = "Ошибка синхронизации";
+        statusHeadline.textContent = t("syncError");
         statusSubline.textContent = syncState.autoSyncPaused
-          ? "Автосинхронизация приостановлена до исправления"
-          : "Запланирована повторная попытка";
+          ? t("pausedUntilFixed")
+          : t("retryScheduled");
         break;
     }
 
@@ -211,7 +357,7 @@ function render(snapshot: ExtensionSnapshot): void {
     metaLastSynced.textContent = formatTimestamp(syncState.lastSyncedAt);
 
     if (syncState.errorMessage) {
-      errorDetailText.textContent = syncState.errorMessage;
+      errorDetailText.textContent = localizedError(syncState.errorMessage, syncState.errorCode);
       if (syncState.errorCode !== null) {
         errorCodePill.textContent = `HTTP ${syncState.errorCode}`;
         errorCodePill.classList.remove("hidden");
@@ -237,7 +383,7 @@ function render(snapshot: ExtensionSnapshot): void {
   } else if (localDisconnectNotice) {
     setBanner(
       "info",
-      "Локальный токен удалён с этого устройства. Чтобы отозвать серверную привязку и удалить данные в боте, отправьте /disconnect в личном чате с Telegram-ботом.",
+      t("localDisconnected"),
     );
   } else if (syncState.errorMessage && !inPairWizard) {
     setBanner("warn", syncState.errorMessage);
@@ -265,7 +411,7 @@ async function refreshMoodlePrecheck(): Promise<void> {
     renderPrecheck({
       authenticated: false,
       userId: null,
-      reason: "Не удалось проверить статус Moodle.",
+      reason: t("statusCheckFailed"),
     });
   }
 }
@@ -283,12 +429,12 @@ async function beginConnect(): Promise<void> {
           data_collection: ["websiteContent"],
         });
         if (!granted) {
-          setBanner("warn", "Разрешите передачу данных Moodle, чтобы подключить аккаунт.");
+          setBanner("warn", t("permissionDenied"));
           return;
         }
       }
     } catch {
-      setBanner("danger", "Не удалось проверить разрешение Firefox на передачу данных Moodle.");
+      setBanner("danger", t("firefoxPermissionFailed"));
       return;
     }
   }
@@ -329,7 +475,7 @@ pairForm.addEventListener("submit", async (event) => {
   }
   const code = pairingCodeInput.value.trim();
   if (!code) {
-    setBanner("warn", "Введите одноразовый код из команды /connect_device.");
+    setBanner("warn", t("enterPairingCode"));
     pairingCodeInput.focus();
     return;
   }

@@ -40,6 +40,8 @@ export interface BrowserLMSSnapshot {
   fetched_at: string;
   mode: string;
   user_fullname: string;
+  user_group: string;
+  user_barcode: string;
   courses: BrowserCourseDTO[];
   assignments: BrowserAssignmentDTO[];
   grades: BrowserGradeDTO[];
@@ -48,6 +50,36 @@ export interface BrowserLMSSnapshot {
 function extractFullname(html: string): string {
   const match = html.match(/class="[^"]*usertext[^"]*"[^>]*>([^<]+)</);
   return match?.[1]?.trim() ?? "";
+}
+
+function extractProfile(html: string): { userGroup: string; userBarcode: string } {
+  const profileTree = html.match(/<div\b[^>]*class=["'][^"']*\bprofile_tree\b[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<\/div>/i)?.[1] ?? html;
+  const groups: string[] = [];
+  let userBarcode = "";
+  for (const [, labelHtml = "", valueHtml = ""] of profileTree.matchAll(
+    /<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi,
+  )) {
+    const label = stripHtml(labelHtml).toLowerCase();
+    if (/(group|групп|топ)/i.test(label) && !/(course|курс)/i.test(label)) {
+      const linkedValues = [...valueHtml.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)]
+        .map(([, value = ""]) => stripHtml(value));
+      const values = linkedValues.length
+        ? linkedValues
+        : stripHtml(valueHtml).split(/[,|]+/).map((value) => value.trim());
+      for (const value of values) {
+        if (value && !groups.includes(value)) groups.push(value);
+      }
+    } else if (/(id number|индивидуальный номер|barcode|баркод)/i.test(label)) {
+      userBarcode = stripHtml(valueHtml).slice(0, 64);
+    } else if (!userBarcode && /(email|e-mail|почт)/i.test(label)) {
+      userBarcode = stripHtml(valueHtml).match(/\b(\d{4,12})@[A-Za-z0-9.-]+\b/)?.[1] ?? "";
+    }
+  }
+  if (!userBarcode) {
+    userBarcode = stripHtml(profileTree).match(/\b(\d{4,12})@astanait\.edu\.kz\b/i)?.[1] ?? "";
+  }
+  const academicGroup = groups.find((group) => /^[A-Za-zА-Яа-яЁё]{2,10}-\d{3,4}[A-Za-zА-Яа-яЁё]?$/.test(group));
+  return { userGroup: academicGroup ?? groups[0] ?? "", userBarcode };
 }
 
 async function callMoodleAjax<T>(
@@ -219,6 +251,8 @@ export async function collectBrowserMoodleSnapshot(userId: number): Promise<Brow
   if (!sesskey) return null;
 
   const user_fullname = extractFullname(html);
+  let user_group = "";
+  let user_barcode = "";
   const coursesData = await callMoodleAjax<{
     courses?: Array<{ id?: number; fullname?: string; shortname?: string; viewurl?: string }>;
   }>(sesskey, "core_course_get_enrolled_courses_by_timeline_classification", {
@@ -237,6 +271,18 @@ export async function collectBrowserMoodleSnapshot(userId: number): Promise<Brow
       short_name: String(c.shortname ?? ""),
       url: moodleUrl(c.viewurl ?? `/course/view.php?id=${c.id}`),
     }));
+
+  for (const course of courses.slice(0, 3)) {
+    const profileHtml = await fetchMoodlePage(
+      `${MOODLE_ORIGIN}/user/view.php?id=${userId}&course=${course.id}`,
+      userId,
+    );
+    if (!profileHtml) continue;
+    const profile = extractProfile(profileHtml);
+    if (!user_group) user_group = profile.userGroup;
+    if (!user_barcode) user_barcode = profile.userBarcode;
+    if (user_group && user_barcode) break;
+  }
 
   const nowEpoch = Math.floor(Date.now() / 1000);
   const eventsData = await callMoodleAjax<{
@@ -285,6 +331,8 @@ export async function collectBrowserMoodleSnapshot(userId: number): Promise<Brow
     fetched_at: new Date().toISOString(),
     mode: "browser_extension",
     user_fullname,
+    user_group,
+    user_barcode,
     courses,
     assignments,
     grades,

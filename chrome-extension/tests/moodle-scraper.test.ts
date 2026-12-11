@@ -14,6 +14,11 @@ test("collects courses, deadlines, grades, and attendance from the active browse
     switch (url.pathname) {
       case "/my/":
         return new Response(config + '<span class="usertext">Test Student</span>');
+      case "/user/view.php":
+        return new Response(config + `<div class="profile_tree">
+          <dl><dt>Groups</dt><dd><a>SE-2401</a><a>G-01</a></dd>
+          <dt>Email address</dt><dd>11454@astanait.edu.kz</dd></dl>
+        </div>`);
       case "/lib/ajax/service.php":
         return Response.json([{
           data: url.searchParams.get("info")?.startsWith("core_course_")
@@ -43,6 +48,8 @@ test("collects courses, deadlines, grades, and attendance from the active browse
 
   const snapshot = await collectBrowserMoodleSnapshot(42);
   assert.equal(snapshot?.courses[0]?.name, "Calculus");
+  assert.equal(snapshot?.user_group, "SE-2401");
+  assert.equal(snapshot?.user_barcode, "11454");
   assert.equal(snapshot?.assignments[0]?.title, "Worksheet");
   assert.equal(snapshot?.assignments[0]?.due_at, new Date(1_800_000_000_000).toISOString());
   assert.equal(snapshot?.grades[0]?.grade_max, 50);
@@ -50,7 +57,7 @@ test("collects courses, deadlines, grades, and attendance from the active browse
   assert.equal(snapshot?.grades[1]?.attendance_percentage, 75);
   assert.deepEqual(Object.values(snapshot?.grades[1]?.attendance_marks ?? {}), ["Absent"]);
   assert.deepEqual(Object.values(snapshot?.grades[1]?.attendance_sessions ?? {}), ["Lesson 1"]);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
 });
 
 test("does not collect data if the browser dashboard has switched accounts", async (t) => {

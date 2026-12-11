@@ -93,6 +93,8 @@ function makeHarness(options?: {
         fetched_at: new Date(currentTime).toISOString(),
         mode: "browser_extension",
         user_fullname: "",
+        user_group: "",
+        user_barcode: "",
         courses: [{ id: 1, name: "Math", short_name: "", url: "" }],
         assignments: [],
         grades: [],
