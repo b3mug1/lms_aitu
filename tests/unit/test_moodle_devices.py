@@ -157,6 +157,11 @@ async def test_snapshot_persists_and_drives_notifications_without_moodle(tmp_pat
             assert initial.status_code == 200
             assert initial.json() == {"ok": True, "courses": 1, "assignments": 1}
             restore.assert_awaited_once()
+
+            snapshot["user_fullname"] = "Student " + ("x" * 300_000)
+            large_snapshot = await upload(11)
+            assert large_snapshot.status_code == 200
+            snapshot["user_fullname"] = "Test Student"
             async with factory() as session:
                 device = await session.get(MoodleDeviceModel, uid)
                 assert '"Calculus"' in device.snapshot_json

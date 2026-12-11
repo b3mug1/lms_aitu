@@ -53,7 +53,7 @@ from app.storage.models import (
 )
 
 _MAX_REQUEST_BODY_BYTES = 8192
-_MAX_SNAPSHOT_BODY_BYTES = 262_144
+_MAX_SNAPSHOT_BODY_BYTES = 2 * 1024 * 1024
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _RATE_LIMIT_MAX_REQUESTS = 120
 _RATE_LIMIT_MAX_TOKEN_REQUESTS = 12
@@ -316,7 +316,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             too_large = False
             if raw_len is not None:
                 try:
-                    too_large = int(raw_len) > _MAX_REQUEST_BODY_BYTES
+                    body_limit = (
+                        _MAX_SNAPSHOT_BODY_BYTES
+                        if request.url.path == "/v1/snapshot"
+                        else _MAX_REQUEST_BODY_BYTES
+                    )
+                    too_large = int(raw_len) > body_limit
                 except ValueError:
                     too_large = True
             if too_large:
