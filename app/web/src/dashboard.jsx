@@ -258,8 +258,9 @@ function Dashboard() {
     <section className="metric-grid">
       <article className="metric-card"><span>АКТИВНЫЕ · 5 МИН</span><strong>{active}</strong><i className="metric-line cyan" /></article>
       <article className="metric-card"><span>АККАУНТЫ MOODLE</span><strong>{users.length}</strong><small>{expired} сессий истекло{revokedCount ? ` · ${revokedCount} отозвано` : ""}</small></article>
-      <article className="metric-card"><span>СИНХРОНИЗАЦИЯ</span><strong className={data.logs.sync.consecutive_errors ? "text-red" : "text-green"}>{data.logs.sync.consecutive_errors ? "СБОЙ" : "ШТАТНО"}</strong><small>{data.logs.sync.active_mode || "режим не задан"}</small></article>
-      <article className="metric-card"><span>ПОСЛЕДНИЙ УСПЕХ</span><strong className="metric-time">{fmtTime(data.logs.sync.last_success_at)}</strong><small>опрос Moodle</small></article>
+      <article className="metric-card"><span>ОПРОС MOODLE С СЕРВЕРА</span><strong className={data.logs.sync.consecutive_errors ? "text-red" : "text-green"}>{data.logs.sync.consecutive_errors ? "СБОЙ" : "ШТАТНО"}</strong><small>{data.logs.sync.active_mode || "режим не задан"} · ошибок подряд: {data.logs.sync.consecutive_errors}</small></article>
+      <article className="metric-card"><span>ПОСЛЕДНИЙ УСПЕХ ОПРОСА</span><strong className="metric-time">{fmtTime(data.logs.sync.last_success_at)}</strong><small>серверный Moodle</small></article>
+      <article className="metric-card"><span>ОБРАБОТКА СНИМКОВ СТУДЕНТОВ</span><strong className="metric-time">{fmtTime(data.logs.sync.personal_last_checked_at)}</strong><small>данные из браузерных расширений</small></article>
     </section>
     {data.metrics.server && <section className="server-strip">
       <span>СЕРВЕР:</span>
